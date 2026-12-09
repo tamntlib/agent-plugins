@@ -9,7 +9,7 @@ Reusable cross-agent workflows and profile-isolated integration skills packaged 
 - **Cloud & browser CLI workflows (native CLI profile/configuration contracts):**
   `agent-browser`, `aws`, `gcloud`
 - **General engineering & agent workflows:**
-  `agent-corrective-action`, `authorization-aware-execution`, `git-cleanup`, `minimal-override-configuration`, `project-local-agent-context`, `project-local-development`
+  `agent-corrective-action`, `authorization-aware-execution`, `git-cleanup`, `local-agent-context`, `minimal-override-configuration`, `project-local-development`
 
 ## Configuration Convention
 
