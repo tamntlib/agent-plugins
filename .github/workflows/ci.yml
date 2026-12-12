@@ -34,6 +34,8 @@ jobs:
           python-version: "3.12"
       - name: Verify flat skill layout
         run: test -z "$(find plugins -path '*/skills/*/*/*/SKILL.md')"
+      - name: Run offline hermes-cdp-cleanup plugin tests
+        run: python3 -m unittest discover -s plugins/hermes-cdp-cleanup -p "test_*.py"
       - name: Run offline Backlog script tests
         run: python3 -m unittest discover -s plugins/skills/skills/backlog/scripts -p "test_*.py"
       - name: Run offline Telegram script tests

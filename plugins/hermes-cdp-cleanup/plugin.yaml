@@ -1,0 +1,19 @@
+name: hermes-cdp-cleanup
+version: 0.1.0
+manifest_version: 2
+kind: standalone
+requires_hermes: ">=0.23.0"
+license: Apache-2.0
+homepage: https://github.com/tamntlib/agent-plugins/tree/main/plugins/hermes-cdp-cleanup
+description: Stops per-task browser_exec CDP supervisors after each turn while preserving headed local browsers (workaround for NousResearch/hermes-agent#154330).
+author: tamntlib
+provides_tools: []
+provides_hooks:
+  - post_llm_call
+  - on_session_end
+  - subagent_stop
+  - agent_loop_stopped
+tags:
+  - browser
+  - cdp
+  - cleanup
