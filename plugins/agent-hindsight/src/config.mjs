@@ -3,12 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  compileLinePatterns,
   discoverTrustedRepoBankId,
+  fillTagTemplates,
+  normalizeExtraOptions,
   normalizeMinScores,
   normalizeObservationScopes,
   normalizeStringList,
   parseBooleanSetting,
   parseIntSetting,
+  parseSessionContext,
   renderBankIdTemplate,
   resolveRepoContext,
 } from "./banks.mjs";
@@ -22,6 +26,11 @@ const MAX_EXTENDS_DEPTH = 5;
 const VALID_BUDGETS = new Set(["low", "mid", "high"]);
 const VALID_MEMORY_MODES = new Set(["hybrid", "context", "tools"]);
 const VALID_PREFETCH_METHODS = new Set(["recall", "reflect"]);
+const VALID_MAX_TOKENS_MODES = new Set(["per_bank", "split"]);
+
+export const RECALL_BLOCKED_OPTIONS = new Set(["query", "tags", "tags_match", "tag_groups"]);
+export const REFLECT_BLOCKED_OPTIONS = new Set(["query", "tags", "tags_match", "tag_groups"]);
+export const RETAIN_BLOCKED_OPTIONS = new Set(["items", "operation_id", "async"]);
 
 const CONFIG_ALIAS_GROUPS = [
   ["apiUrl", "api_url"],
@@ -35,12 +44,20 @@ const CONFIG_ALIAS_GROUPS = [
   ["recallAdditionalBanks", "recall_additional_banks"],
   ["recallTags", "recall_tags"],
   ["recallTagsMatch", "recall_tags_match"],
+  ["recallExcludeTags", "recall_exclude_tags"],
   ["retainTags", "retain_tags"],
   ["observationScopes", "observation_scopes"],
   ["recallTypes", "recall_types"],
   ["recallMinScores", "recall_min_scores"],
   ["budget", "recall_budget"],
+  ["reflectBudget", "reflect_budget"],
   ["maxTokens", "max_tokens", "recall_max_tokens"],
+  ["recallMaxTokensMode", "recall_max_tokens_mode"],
+  ["recallQueryStripPatterns", "recall_query_strip_patterns"],
+  ["sessionContext", "session_context"],
+  ["recallOptions", "recall_options"],
+  ["reflectOptions", "reflect_options"],
+  ["retainOptions", "retain_options"],
   ["memoryMode", "memory_mode"],
   ["recallPrefetchMethod", "recall_prefetch_method", "prefetchMethod", "prefetch_method"],
   ["reflectTags", "reflect_tags"],
@@ -73,6 +90,7 @@ export const ALLOWED_ENV_KEYS = new Set([
   "HINDSIGHT_BANK_ID",
   "HINDSIGHT_BANK_ID_TEMPLATE",
   "HINDSIGHT_MCP_URL",
+  "HINDSIGHT_TIMEOUT",
   "HINDSIGHT_RETAIN_STRATEGY",
   "HINDSIGHT_RETAIN_SOURCE",
   "HINDSIGHT_RETAIN_CONTEXT",
@@ -119,8 +137,35 @@ export function createStarterProfileConfig(profile = "default", overrides = {}) 
   if (overrides.budget && overrides.budget !== "mid") {
     starter.budget = overrides.budget;
   }
+  if (overrides.reflectBudget) {
+    starter.reflectBudget = overrides.reflectBudget;
+  }
   if (overrides.maxTokens !== undefined && overrides.maxTokens !== 4096) {
     starter.maxTokens = overrides.maxTokens;
+  }
+  if (overrides.recallMaxTokensMode && overrides.recallMaxTokensMode !== "per_bank") {
+    starter.recallMaxTokensMode = overrides.recallMaxTokensMode;
+  }
+  if (Array.isArray(overrides.recallExcludeTags) && overrides.recallExcludeTags.length > 0) {
+    starter.recallExcludeTags = overrides.recallExcludeTags;
+  }
+  if (
+    Array.isArray(overrides.recallQueryStripPatterns) &&
+    overrides.recallQueryStripPatterns.length > 0
+  ) {
+    starter.recallQueryStripPatterns = overrides.recallQueryStripPatterns;
+  }
+  if (Array.isArray(overrides.sessionContext) && overrides.sessionContext.length > 0) {
+    starter.sessionContext = overrides.sessionContext;
+  }
+  if (overrides.recallOptions) {
+    starter.recallOptions = overrides.recallOptions;
+  }
+  if (overrides.reflectOptions) {
+    starter.reflectOptions = overrides.reflectOptions;
+  }
+  if (overrides.retainOptions) {
+    starter.retainOptions = overrides.retainOptions;
   }
   if (
     overrides.recallMaxInputChars !== undefined &&
@@ -464,6 +509,38 @@ export function loadProfileConfig(profile, options = {}) {
 
   const rawBudget = String(raw.budget || raw.recall_budget || "mid").trim().toLowerCase();
   const budget = VALID_BUDGETS.has(rawBudget) ? rawBudget : "mid";
+  const rawReflectBudget = String(raw.reflectBudget ?? raw.reflect_budget ?? "").trim().toLowerCase();
+  const reflectBudget = VALID_BUDGETS.has(rawReflectBudget) ? rawReflectBudget : "";
+  const rawMaxTokensMode = String(
+    raw.recallMaxTokensMode ?? raw.recall_max_tokens_mode ?? "per_bank"
+  )
+    .trim()
+    .toLowerCase();
+  const recallMaxTokensMode = VALID_MAX_TOKENS_MODES.has(rawMaxTokensMode)
+    ? rawMaxTokensMode
+    : "per_bank";
+  const recallExcludeTags = normalizeStringList(
+    raw.recallExcludeTags ?? raw.recall_exclude_tags
+  );
+  const stripParsed = compileLinePatterns(
+    raw.recallQueryStripPatterns ?? raw.recall_query_strip_patterns
+  );
+  const sessionContextParsed = parseSessionContext(raw.sessionContext ?? raw.session_context);
+  const recallOptionsParsed = normalizeExtraOptions(
+    raw.recallOptions ?? raw.recall_options,
+    RECALL_BLOCKED_OPTIONS,
+    "recallOptions"
+  );
+  const reflectOptionsParsed = normalizeExtraOptions(
+    raw.reflectOptions ?? raw.reflect_options,
+    REFLECT_BLOCKED_OPTIONS,
+    "reflectOptions"
+  );
+  const retainOptionsParsed = normalizeExtraOptions(
+    raw.retainOptions ?? raw.retain_options,
+    RETAIN_BLOCKED_OPTIONS,
+    "retainOptions"
+  );
   const rawMemoryMode = String(raw.memoryMode || raw.memory_mode || "hybrid").trim().toLowerCase();
   const memoryMode = VALID_MEMORY_MODES.has(rawMemoryMode) ? rawMemoryMode : "hybrid";
   const rawPrefetch = String(
@@ -536,6 +613,23 @@ export function loadProfileConfig(profile, options = {}) {
   if (loaded.error) {
     warnings.push(loaded.error);
   }
+  warnings.push(
+    ...stripParsed.warnings,
+    ...sessionContextParsed.warnings,
+    ...recallOptionsParsed.warnings,
+    ...reflectOptionsParsed.warnings,
+    ...retainOptionsParsed.warnings
+  );
+
+  const rawTimeoutSec = raw.timeout ?? (pickEnv("HINDSIGHT_TIMEOUT") || undefined);
+  let timeoutFallbackMs = null;
+  if (rawTimeoutSec !== undefined && rawTimeoutSec !== null && rawTimeoutSec !== "") {
+    const parsedSec =
+      typeof rawTimeoutSec === "number" ? rawTimeoutSec : Number.parseFloat(String(rawTimeoutSec).trim());
+    if (Number.isFinite(parsedSec) && parsedSec > 0) {
+      timeoutFallbackMs = Math.max(100, Math.round(parsedSec * 1000));
+    }
+  }
 
   return {
     profile: safeProfile,
@@ -559,14 +653,23 @@ export function loadProfileConfig(profile, options = {}) {
     autoRecall,
     autoRetain,
     budget,
+    reflectBudget,
     maxTokens: parseIntSetting(
       raw.maxTokens ?? raw.max_tokens ?? raw.recall_max_tokens,
       4096,
       { min: 1 }
     ),
+    recallMaxTokensMode,
     recallMaxInputChars,
+    recallQueryStripPatterns: stripParsed.rawPatterns,
+    recallQueryStripRegexes: stripParsed.patterns,
     recallPromptPreamble,
     recallPrefetchMethod,
+    recallExcludeTags,
+    sessionContext: sessionContextParsed.entries,
+    recallOptions: recallOptionsParsed.options,
+    reflectOptions: reflectOptionsParsed.options,
+    retainOptions: retainOptionsParsed.options,
     reflectTags,
     reflectTagsMatch,
     recallTags,
@@ -581,8 +684,16 @@ export function loadProfileConfig(profile, options = {}) {
     retainUserPrefix,
     retainAssistantPrefix,
     retainSource,
-    recallTimeoutMs: parseIntSetting(raw.recallTimeoutMs ?? raw.recall_timeout_ms, 7000, { min: 100 }),
-    retainTimeoutMs: parseIntSetting(raw.retainTimeoutMs ?? raw.retain_timeout_ms, 15000, { min: 100 }),
+    recallTimeoutMs: parseIntSetting(
+      raw.recallTimeoutMs ?? raw.recall_timeout_ms,
+      timeoutFallbackMs ?? 7000,
+      { min: 100 }
+    ),
+    retainTimeoutMs: parseIntSetting(
+      raw.retainTimeoutMs ?? raw.retain_timeout_ms,
+      timeoutFallbackMs ?? 15000,
+      { min: 100 }
+    ),
     warnings,
   };
 }
@@ -645,6 +756,13 @@ export function resolveEffectiveBank(cfg, payloadOrDir, options = {}) {
   const extraWriteBanks = writeBanks.slice(1);
   const additionalBanks = recallBanks.slice(1);
   const mcpUrl = cfg.explicitMcpUrl || `${cfg.apiUrl}/mcp/${encodeURIComponent(bankId)}/`;
+  const tagPlaceholders = {
+    profile: cfg.profile || "",
+    workspace,
+    project,
+    platform: options.platformName || "",
+    user: options.user || "",
+  };
 
   return {
     bankId,
@@ -655,6 +773,10 @@ export function resolveEffectiveBank(cfg, payloadOrDir, options = {}) {
     additionalBanks,
     recallBanks,
     mcpUrl,
+    recallTags: fillTagTemplates(cfg.recallTags, tagPlaceholders),
+    recallExcludeTags: fillTagTemplates(cfg.recallExcludeTags, tagPlaceholders),
+    reflectTags: fillTagTemplates(cfg.reflectTags, tagPlaceholders),
+    retainTags: fillTagTemplates(cfg.retainTags, tagPlaceholders),
   };
 }
 

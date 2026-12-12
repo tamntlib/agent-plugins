@@ -590,7 +590,8 @@ test("retainEveryNTurns, flat message array, custom prefixes/context/strategy, #
     const item = reqBody.items[0];
     assert.equal(item.update_mode, "append");
     assert.equal(item.document_id, "agy-cad-1");
-    assert.equal(item.context, "pair programming session");
+    assert.ok(item.context.startsWith("pair programming session."));
+    assert.match(item.context, /Tool messages show what the assistant fetched/);
     assert.equal(item.strategy, "coding-agent");
     // #6241: omit volatile metadata on append
     assert.equal("retained_at" in item.metadata, false);

@@ -1,6 +1,6 @@
 {
   "name": "tamntlib-agent-hindsight",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Cross-platform, zero-dependency Hindsight memory bridge (hooks, MCP proxy, CLI) for Antigravity, Claude Code, and Codex.",
   "type": "module",
   "license": "Apache-2.0",

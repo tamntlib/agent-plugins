@@ -474,3 +474,260 @@ export function clearsMinScores(result, floors) {
     return typeof val === "number" && Number.isFinite(val) && val >= floor;
   });
 }
+
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HAS_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/**
+ * Convert a server timestamp (ISO 8601 UTC string or Date) to `YYYY-MM-DD` in local timezone
+ * (or explicit IANA `timeZone`). Naive timestamps are treated as UTC (matching Hermes 2.0.0 `_local_date`).
+ * Returns `""` on empty or unparseable values.
+ */
+export function formatLocalDate(value, timeZone) {
+  let parsed = null;
+  if (value instanceof Date) {
+    parsed = value;
+  } else if (typeof value === "string" && value.trim()) {
+    const raw = value.trim();
+    if (DATE_ONLY_RE.test(raw)) {
+      return raw;
+    }
+    const iso = HAS_TZ_RE.test(raw) ? raw : `${raw.replace(" ", "T")}Z`;
+    parsed = new Date(iso);
+  } else {
+    return "";
+  }
+  if (!(parsed instanceof Date) || Number.isNaN(parsed.getTime())) {
+    return "";
+  }
+  try {
+    const opts = { year: "numeric", month: "2-digit", day: "2-digit" };
+    if (timeZone) {
+      opts.timeZone = timeZone;
+    }
+    return new Intl.DateTimeFormat("en-CA", opts).format(parsed);
+  } catch {
+    return parsed.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Format one recalled memory with optional `mentioned` and `occurred` dates
+ * matching Hermes hindsight 2.0.0 `_format_memory`.
+ */
+export function formatMemoryLine(result, options = {}) {
+  const text = typeof result?.text === "string" ? result.text.trim() : "";
+  if (!text) {
+    return "";
+  }
+  const tz = options.timeZone;
+  const mentioned = formatLocalDate(result.mentioned_at, tz);
+  const start = formatLocalDate(result.occurred_start, tz);
+  const end = formatLocalDate(result.occurred_end, tz);
+  let occurred = "";
+  if (start && end) {
+    occurred = start === end ? ` [occurred: ${start}]` : ` [occurred: ${start} → ${end}]`;
+  } else if (start) {
+    occurred = ` [occurred from: ${start}]`;
+  } else if (end) {
+    occurred = ` [occurred until: ${end}]`;
+  }
+  return `${text}${mentioned ? ` (mentioned: ${mentioned})` : ""}${occurred}`;
+}
+
+/**
+ * Parse `recallQueryStripPatterns` (array, JSON array string, or newline-separated patterns —
+ * never comma-split since commas are regex syntax) into compiled `RegExp[]` + raw strings + warnings.
+ * Matches Hermes hindsight 2.0.0 `_compile_line_patterns`.
+ */
+export function compileLinePatterns(value) {
+  let rawList = [];
+  if (Array.isArray(value)) {
+    rawList = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed) {
+      let parsed = null;
+      if (trimmed.startsWith("[")) {
+        try {
+          const maybe = JSON.parse(trimmed);
+          if (Array.isArray(maybe)) {
+            parsed = maybe;
+          }
+        } catch {
+          // Fall back to newline-separated patterns.
+        }
+      }
+      rawList = parsed ?? trimmed.split(/\r?\n/);
+    }
+  }
+
+  const patterns = [];
+  const rawPatterns = [];
+  const warnings = [];
+  for (const item of rawList) {
+    const s = String(item ?? "").trim();
+    if (!s) {
+      continue;
+    }
+    try {
+      patterns.push(new RegExp(s));
+      rawPatterns.push(s);
+    } catch (err) {
+      warnings.push(`Ignoring invalid recallQueryStripPatterns entry "${s}": ${err.message}`);
+    }
+  }
+  return { patterns, rawPatterns, warnings };
+}
+
+/**
+ * Drop query lines matching any compiled pattern. If nothing remains, keep the original query
+ * so an overly broad pattern degrades gracefully instead of disabling recall (Hermes #5639).
+ */
+export function stripQueryLines(query, patterns = []) {
+  const raw = String(query ?? "");
+  if (!Array.isArray(patterns) || patterns.length === 0) {
+    return raw;
+  }
+  const kept = raw
+    .split(/\r?\n/)
+    .filter((line) => !patterns.some((p) => p.test(line)))
+    .join("\n")
+    .trim();
+  return kept || raw;
+}
+
+/**
+ * Parse `sessionContext` entries (`mental_model:<id>` or `page:<id>`, bare `<id>` -> `mental_model`)
+ * in configured order, matching Hermes hindsight 2.0.0 `_parse_session_context`.
+ */
+export function parseSessionContext(value) {
+  const entries = [];
+  const warnings = [];
+  for (const item of normalizeStringList(value)) {
+    const idx = item.indexOf(":");
+    let kind;
+    let ref;
+    if (idx >= 0) {
+      kind = item.slice(0, idx).trim();
+      ref = item.slice(idx + 1).trim();
+    } else {
+      kind = "mental_model";
+      ref = item.trim();
+    }
+    if ((kind !== "mental_model" && kind !== "page") || !ref) {
+      warnings.push(
+        `Ignoring sessionContext entry "${item}": expected mental_model:<id> or page:<id>.`
+      );
+      continue;
+    }
+    entries.push({ kind, ref });
+  }
+  return { entries, warnings };
+}
+
+/**
+ * Normalize a plain-object API pass-through map (`recallOptions`, `reflectOptions`, `retainOptions`),
+ * dropping protected keys so pass-through can never weaken profile isolation or retry idempotency.
+ */
+export function normalizeExtraOptions(value, blockedKeys = new Set(), optionName = "options") {
+  if (value === null || value === undefined || value === "") {
+    return { options: null, warnings: [] };
+  }
+  let obj = value;
+  if (typeof value === "string") {
+    try {
+      obj = JSON.parse(value);
+    } catch {
+      return {
+        options: null,
+        warnings: [`Ignoring invalid ${optionName}: expected a JSON object.`],
+      };
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return {
+      options: null,
+      warnings: [`Ignoring invalid ${optionName}: expected a JSON object.`],
+    };
+  }
+  const clean = {};
+  const warnings = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const key = String(k).trim();
+    if (!key || v === undefined) {
+      continue;
+    }
+    if (blockedKeys.has(key)) {
+      warnings.push(`Ignoring protected key "${key}" in ${optionName}.`);
+      continue;
+    }
+    clean[key] = v;
+  }
+  return {
+    options: Object.keys(clean).length > 0 ? clean : null,
+    warnings,
+  };
+}
+
+export const RELAYED_CONTENT_NOTE =
+  "Tool messages show what the assistant fetched (pages, videos, files), written by other people; " +
+  "when the Assistant repeats or summarises them, their claims and first person belong to that source, " +
+  "not to the User or the Assistant.";
+
+export const RECALL_FAILED_NOTE =
+  "# Hindsight Memory\n" +
+  "Memory lookup failed this turn, so context from earlier sessions is missing. Don't conclude " +
+  "the user never told you something just because it is not here.";
+
+export const CORRECTION_GUIDANCE =
+  "When the user says a memory is wrong or out of date, or you find it is, store the correction " +
+  "with `retain`: what memory said, what is true now, and why.";
+
+export function withRelayedNote(context) {
+  const base = String(context ?? "").trim().replace(/\.+$/, "");
+  return base ? `${base}. ${RELAYED_CONTENT_NOTE}` : RELAYED_CONTENT_NOTE;
+}
+
+/**
+ * Fill `{profile}` / `{project}` / `{workspace}` / `{platform}` / `{user}` placeholders in tag
+ * settings, matching Hermes hindsight 2.0.0 `_fill_tag_templates`:
+ * - Tags without placeholders are kept as-is.
+ * - Tags naming an unknown placeholder (including `{session}`) are kept as written.
+ * - Tags whose known placeholder resolves to empty are dropped.
+ */
+export function fillTagTemplates(tags, placeholders = {}) {
+  if (!Array.isArray(tags) || tags.length === 0) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const rawTag of tags) {
+    const tag = String(rawTag ?? "").trim();
+    if (!tag) {
+      continue;
+    }
+    const fieldMatches = [...tag.matchAll(/\{([^{}]+)\}/g)];
+    let resolved;
+    if (fieldMatches.length === 0) {
+      resolved = tag;
+    } else {
+      const fields = fieldMatches.map((m) => m[1]);
+      const allKnown = fields.every((f) => Object.prototype.hasOwnProperty.call(placeholders, f));
+      if (!allKnown) {
+        resolved = tag;
+      } else {
+        const allNonEmpty = fields.every((f) => Boolean(String(placeholders[f] ?? "").trim()));
+        if (!allNonEmpty) {
+          continue;
+        }
+        resolved = tag.replace(/\{([^{}]+)\}/g, (_m, key) => String(placeholders[key]).trim());
+      }
+    }
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tamntlib-agent-hindsight",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Cross-platform, zero-dependency Hindsight memory bridge (auto-recall, auto-retain, MCP proxy, CLI) for Antigravity, Claude Code, and Codex.",
   "author": {
     "name": "tamntlib"

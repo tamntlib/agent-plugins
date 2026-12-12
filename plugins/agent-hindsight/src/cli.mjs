@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatMemoryLine } from "./banks.mjs";
 import { checkHealth, recallMemories, reflectMemory, retainNote } from "./client.mjs";
 import {
   DEFAULT_API_URL,
@@ -153,19 +154,29 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         autoRetain: cfg.autoRetain,
         recallPrefetchMethod: cfg.recallPrefetchMethod,
         budget: cfg.budget,
+        reflectBudget: cfg.reflectBudget || null,
         maxTokens: cfg.maxTokens,
+        recallMaxTokensMode: cfg.recallMaxTokensMode,
         recallMaxInputChars: cfg.recallMaxInputChars,
         recallMinScores: cfg.recallMinScores,
+        recallExcludeTags: bankInfo.recallExcludeTags,
+        recallQueryStripPatterns: cfg.recallQueryStripPatterns,
+        sessionContext: cfg.sessionContext,
+        recallOptions: cfg.recallOptions,
+        reflectOptions: cfg.reflectOptions,
+        retainOptions: cfg.retainOptions,
         retainAsync: cfg.retainAsync,
         retainEveryNTurns: cfg.retainEveryNTurns,
         retainStrategy: cfg.retainStrategy || null,
         trustedProjectDirs: cfg.trustedProjectDirs,
         apiKeyConfigured: Boolean(cfg.apiKey),
-        recallTags: cfg.recallTags,
-        recallTagsMatch: cfg.recallTags.length > 0 ? cfg.recallTagsMatch : null,
-        reflectTags: cfg.reflectTags,
-        retainTags: cfg.retainTags,
+        recallTags: bankInfo.recallTags,
+        recallTagsMatch: bankInfo.recallTags.length > 0 ? cfg.recallTagsMatch : null,
+        reflectTags: bankInfo.reflectTags,
+        retainTags: bankInfo.retainTags,
         observationScopes: cfg.observationScopes,
+        recallTimeoutMs: cfg.recallTimeoutMs,
+        retainTimeoutMs: cfg.retainTimeoutMs,
         warnings: cfg.warnings,
       };
       if (flags.json) {
@@ -186,7 +197,13 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
           stdout(`extraBanks: ${summary.recallAdditionalBanks.join(", ")}\n`);
         }
         stdout(`mode:       ${summary.memoryMode} (autoRecall=${summary.autoRecall}, autoRetain=${summary.autoRetain}, method=${summary.recallPrefetchMethod})\n`);
-        stdout(`recall:     budget=${summary.budget}, maxTokens=${summary.maxTokens}, maxInputChars=${summary.recallMaxInputChars}${summary.recallMinScores ? `, minScores=${JSON.stringify(summary.recallMinScores)}` : ""}\n`);
+        stdout(`recall:     budget=${summary.budget}${summary.reflectBudget ? ` (reflect=${summary.reflectBudget})` : ""}, maxTokens=${summary.maxTokens} (${summary.recallMaxTokensMode}), maxInputChars=${summary.recallMaxInputChars}${summary.recallMinScores ? `, minScores=${JSON.stringify(summary.recallMinScores)}` : ""}\n`);
+        if (summary.recallExcludeTags.length) {
+          stdout(`excludeTags:${" "}${summary.recallExcludeTags.join(", ")}\n`);
+        }
+        if (summary.sessionContext.length) {
+          stdout(`sessionCtx: ${summary.sessionContext.map((e) => `${e.kind}:${e.ref}`).join(", ")}\n`);
+        }
         stdout(`apiKey:     ${summary.apiKeyConfigured ? "configured" : "not set"}\n`);
         stdout(
           summary.recallTags.length
@@ -299,6 +316,8 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const resp = await doRecall(cfg, query, {
         bankId: bankInfo.bankId,
         recallBanks: bankInfo.recallBanks,
+        recallTags: bankInfo.recallTags,
+        recallExcludeTags: bankInfo.recallExcludeTags,
         stateDir: resolveStateDir(opts),
       });
       if (flags.json) {
@@ -309,7 +328,8 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
           stdout("(no memories found)\n");
         } else {
           for (const r of results) {
-            if (r?.text) stdout(`- ${r.text.trim()}\n`);
+            const line = formatMemoryLine(r, { timeZone: io.timeZone });
+            if (line) stdout(`- ${line}\n`);
           }
         }
       }
@@ -331,7 +351,10 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const cfg = loadProfileConfig(prof.profile, opts);
       const bankInfo = resolveEffectiveBank(cfg, { cwd: targetCwd }, opts);
       const doReflect = io.reflectFn ?? reflectMemory;
-      const resp = await doReflect(cfg, query, { bankId: bankInfo.bankId });
+      const resp = await doReflect(cfg, query, {
+        bankId: bankInfo.bankId,
+        tags: bankInfo.reflectTags,
+      });
       if (flags.json) {
         stdout(`${JSON.stringify(resp, null, 2)}\n`);
       } else {
@@ -358,13 +381,14 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const resp = await doRetain(cfg, note, flags.context || cfg.retainContext || "manual retain", {
         bankId: bankInfo.bankId,
         writeBanks: bankInfo.writeBanks,
+        retainTags: bankInfo.retainTags,
         stateDir: resolveStateDir(opts),
       });
       if (flags.json) {
         stdout(`${JSON.stringify(resp, null, 2)}\n`);
       } else {
-        const tagNote = cfg.retainTags.length
-          ? `(tags: ${cfg.retainTags.join(", ")})`
+        const tagNote = bankInfo.retainTags.length
+          ? `(tags: ${bankInfo.retainTags.join(", ")})`
           : "(bank-isolated)";
         const extraNote = bankInfo.extraWriteBanks.length
           ? ` (+${bankInfo.extraWriteBanks.join(", ")})`

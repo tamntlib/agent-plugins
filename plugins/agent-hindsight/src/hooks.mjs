@@ -3,8 +3,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CORRECTION_GUIDANCE, RECALL_FAILED_NOTE, formatMemoryLine } from "./banks.mjs";
 import {
+  fetchSessionContext,
   isPermanentRetainError,
+  prepareRecallQuery,
   recallMemories,
   reflectMemory,
   retainTurns,
@@ -81,21 +84,22 @@ function formatHookOutput(agent, eventName, text) {
   };
 }
 
-export function handleSessionStart(requestedAgent, payload = {}, options = {}) {
+function buildSessionStartData(requestedAgent, payload = {}, options = {}) {
   const env = options.env ?? process.env;
   const agent = detectAgent(requestedAgent, payload, env);
   const prof = resolveHindsightProfile(payload, options);
   if (!prof.valid || !prof.profile) {
-    return {};
+    return null;
   }
 
   const cfg = loadProfileConfig(prof.profile, options);
   if (cfg.configError) {
-    return {};
+    return null;
   }
 
-  const hasTags = Array.isArray(cfg.recallTags) && cfg.recallTags.length > 0;
   const bankInfo = resolveEffectiveBank(cfg, payload, options);
+  const activeRecallTags = bankInfo.recallTags ?? cfg.recallTags ?? [];
+  const hasTags = Array.isArray(activeRecallTags) && activeRecallTags.length > 0;
   const readOnlyExtras = bankInfo.recallBanks.filter((b) => !bankInfo.writeBanks.includes(b));
   const extraParts = [];
   if (bankInfo.extraWriteBanks.length) {
@@ -112,14 +116,14 @@ export function handleSessionStart(requestedAgent, payload = {}, options = {}) {
     lines.push(`# Active Profile: ${prof.profile}`, "");
   }
   if (hasTags) {
-    const primaryTag = cfg.recallTags[0];
+    const primaryTag = activeRecallTags[0];
     lines.push(
       `# Hindsight Bank (${primaryTag})`,
       "",
       `Hindsight bank: \`${bankInfo.bankId}\`${extraSuffix} | Active tag: \`${primaryTag}\`${modeSuffix}.`,
       cfg.memoryMode === "context"
         ? "Memory mode is `context` (automatic injection only; MCP tools disabled)."
-        : `When calling Hindsight MCP tools directly, prefer \`tags: ["${primaryTag}"]\` (and \`tags_match: "${cfg.recallTagsMatch}"\` for recall).`
+        : `When calling Hindsight MCP tools directly, prefer \`tags: ["${primaryTag}"]\` (and \`tags_match: "${cfg.recallTagsMatch}"\` for recall). ${CORRECTION_GUIDANCE}`
     );
   } else {
     lines.push(
@@ -128,11 +132,45 @@ export function handleSessionStart(requestedAgent, payload = {}, options = {}) {
       `Hindsight bank: \`${bankInfo.bankId}\`${extraSuffix} (bank-isolated; no profile tags required)${modeSuffix}.`,
       cfg.memoryMode === "context"
         ? "Memory mode is `context` (automatic injection only; MCP tools disabled)."
-        : "Hindsight MCP tools are already scoped to this bank; no profile `tags` parameter is needed."
+        : `Hindsight MCP tools are already scoped to this bank; no profile \`tags\` parameter is needed. ${CORRECTION_GUIDANCE}`
     );
   }
 
-  return formatHookOutput(agent, "SessionStart", lines.join("\n"));
+  return { agent, cfg, bankInfo, text: lines.join("\n") };
+}
+
+export function handleSessionStart(requestedAgent, payload = {}, options = {}) {
+  const data = buildSessionStartData(requestedAgent, payload, options);
+  if (!data) {
+    return {};
+  }
+  return formatHookOutput(data.agent, "SessionStart", data.text);
+}
+
+export async function handleSessionStartAsync(requestedAgent, payload = {}, options = {}) {
+  const data = buildSessionStartData(requestedAgent, payload, options);
+  if (!data) {
+    return {};
+  }
+  let text = data.text;
+  if (Array.isArray(data.cfg.sessionContext) && data.cfg.sessionContext.length > 0) {
+    const doSessionContext = options.sessionContextFn ?? fetchSessionContext;
+    try {
+      const ctxBlock = await doSessionContext(data.cfg, data.bankInfo.bankId, {
+        stateDir: resolveStateDir(options),
+        timeoutMs: options.sessionContextTimeoutMs,
+      });
+      if (ctxBlock) {
+        text = `${text}\n\n${ctxBlock}`;
+      }
+    } catch (err) {
+      appendHookLog(
+        resolveStateDir(options),
+        `SessionStart session_context failed (profile=${data.cfg.profile}, bank=${data.bankInfo.bankId}): ${err.message}`
+      );
+    }
+  }
+  return formatHookOutput(data.agent, "SessionStart", text);
 }
 
 export async function handleRecallHook(requestedAgent, payload = {}, options = {}) {
@@ -159,8 +197,7 @@ export async function handleRecallHook(requestedAgent, payload = {}, options = {
     return {};
   }
 
-  const query =
-    cfg.recallMaxInputChars > 0 ? rawQuery.slice(0, cfg.recallMaxInputChars) : rawQuery;
+  const query = prepareRecallQuery(cfg, rawQuery);
 
   const convId = getConversationId(payload);
   const transcriptPath = getTranscriptPath(payload);
@@ -177,19 +214,23 @@ export async function handleRecallHook(requestedAgent, payload = {}, options = {
   setRecalledKey(stateDir, convId, dedupKey);
 
   const bankInfo = resolveEffectiveBank(cfg, payload, options);
+  const eventName = agent === "agy" ? "PreInvocation" : "UserPromptSubmit";
   let bodyText = "";
 
   if (cfg.recallPrefetchMethod === "reflect") {
     const doReflect = options.reflectFn ?? reflectMemory;
     try {
-      const resp = await doReflect(cfg, query, { bankId: bankInfo.bankId });
+      const resp = await doReflect(cfg, query, {
+        bankId: bankInfo.bankId,
+        tags: bankInfo.reflectTags,
+      });
       bodyText = typeof resp?.text === "string" ? resp.text.trim() : "";
     } catch (err) {
       appendHookLog(
         stateDir,
         `Reflect prefetch failed (profile=${prof.profile}, bank=${bankInfo.bankId}): ${err.message}`
       );
-      return {};
+      return formatHookOutput(agent, eventName, RECALL_FAILED_NOTE);
     }
   } else {
     const doRecall = options.recallFn ?? recallMemories;
@@ -198,6 +239,8 @@ export async function handleRecallHook(requestedAgent, payload = {}, options = {
       resp = await doRecall(cfg, query, {
         bankId: bankInfo.bankId,
         recallBanks: bankInfo.recallBanks,
+        recallTags: bankInfo.recallTags,
+        recallExcludeTags: bankInfo.recallExcludeTags,
         stateDir,
         nowMs: options.nowMs,
         cooldownMs: options.cooldownMs,
@@ -207,12 +250,13 @@ export async function handleRecallHook(requestedAgent, payload = {}, options = {
         stateDir,
         `Recall failed (profile=${prof.profile}, bank=${bankInfo.bankId}): ${err.message}`
       );
-      return {};
+      return formatHookOutput(agent, eventName, RECALL_FAILED_NOTE);
     }
     const results = Array.isArray(resp?.results) ? resp.results : [];
     const bullets = results
-      .filter((r) => r && typeof r === "object" && typeof r.text === "string" && r.text.trim())
-      .map((r) => `- ${r.text.trim()}`);
+      .map((r) => formatMemoryLine(r, { timeZone: options.timeZone }))
+      .filter(Boolean)
+      .map((line) => `- ${line}`);
     bodyText = bullets.join("\n");
   }
 
@@ -220,22 +264,23 @@ export async function handleRecallHook(requestedAgent, payload = {}, options = {
     return {};
   }
 
-  const hasTags = Array.isArray(cfg.recallTags) && cfg.recallTags.length > 0;
+  const activeRecallTags = bankInfo.recallTags ?? cfg.recallTags ?? [];
+  const hasTags = Array.isArray(activeRecallTags) && activeRecallTags.length > 0;
   const activeBanksLabel =
     cfg.recallPrefetchMethod === "reflect"
       ? bankInfo.bankId
       : bankInfo.recallBanks.join(", ");
   const scopeLabel = hasTags
-    ? `${cfg.recallTags[0]} | bank:${activeBanksLabel}`
+    ? `${activeRecallTags[0]} | bank:${activeBanksLabel}`
     : `bank:${activeBanksLabel}`;
+  const guidanceLine =
+    cfg.memoryMode === "context"
+      ? "Use this to answer questions about the user and prior sessions. Do not call tools to look up information that is already present here."
+      : `Use this to answer questions about the user and prior sessions. Do not call tools to look up information that is already present here. ${CORRECTION_GUIDANCE}`;
   const header =
     cfg.recallPromptPreamble ||
-    [
-      `# Hindsight Memory (${scopeLabel} — persistent cross-session context)`,
-      "Use this to answer questions about the user and prior sessions. Do not call tools to look up information that is already present here.",
-    ].join("\n");
+    [`# Hindsight Memory (${scopeLabel} — persistent cross-session context)`, guidanceLine].join("\n");
 
-  const eventName = agent === "agy" ? "PreInvocation" : "UserPromptSubmit";
   return formatHookOutput(agent, eventName, `${header}\n\n${bodyText}`);
 }
 
@@ -296,6 +341,7 @@ export function handleStopHook(requestedAgent, payload = {}, options = {}) {
     profile: prof.profile,
     bankId: bankInfo.bankId,
     writeBanks: bankInfo.writeBanks,
+    retainTags: bankInfo.retainTags,
     conversationId: convId,
     configDir: options.configDir,
     stateDir,
@@ -368,6 +414,7 @@ async function executeRetainJob(job, options = {}) {
       agent,
       bankId: writeBanks[0],
       writeBanks,
+      retainTags: job.retainTags,
       operationId: job.operationId,
       operationIds: job.operationIds,
       fallbackDocumentId: job.fallbackDocumentId,
@@ -481,7 +528,7 @@ export async function runHookFromStdio(argv = process.argv.slice(2)) {
   try {
     const event = second.toLowerCase();
     if (event === "session-start" || event === "sessionstart") {
-      output = handleSessionStart(first, payload);
+      output = await handleSessionStartAsync(first, payload);
     } else if (
       event === "pre-invocation" ||
       event === "preinvocation" ||

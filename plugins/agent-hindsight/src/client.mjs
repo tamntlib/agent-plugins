@@ -1,5 +1,17 @@
 import crypto from "node:crypto";
-import { clearsMinScores } from "./banks.mjs";
+import {
+  clearsMinScores,
+  compileLinePatterns,
+  normalizeExtraOptions,
+  parseSessionContext,
+  stripQueryLines,
+  withRelayedNote,
+} from "./banks.mjs";
+import {
+  RECALL_BLOCKED_OPTIONS,
+  REFLECT_BLOCKED_OPTIONS,
+  RETAIN_BLOCKED_OPTIONS,
+} from "./config.mjs";
 import {
   EXTRA_BANK_COOLDOWN_MS,
   appendHookLog,
@@ -9,6 +21,7 @@ import {
 } from "./state.mjs";
 
 const EXTRA_BANK_TIMEOUT_SHARE = 0.8;
+const DEFAULT_SESSION_CONTEXT_TIMEOUT_MS = 3000;
 
 export function isPermanentRetainError(err) {
   const status = err?.status;
@@ -25,6 +38,17 @@ function truncateQuery(query, maxChars) {
     return raw.slice(0, maxChars);
   }
   return raw;
+}
+
+export function prepareRecallQuery(cfg, query) {
+  const regexes =
+    Array.isArray(cfg?.recallQueryStripRegexes) && cfg.recallQueryStripRegexes.length > 0
+      ? cfg.recallQueryStripRegexes
+      : cfg?.recallQueryStripPatterns?.length
+        ? compileLinePatterns(cfg.recallQueryStripPatterns).patterns
+        : [];
+  const stripped = stripQueryLines(query, regexes);
+  return truncateQuery(stripped, cfg?.recallMaxInputChars ?? 800);
 }
 
 async function fetchJson(url, options = {}) {
@@ -55,16 +79,43 @@ async function fetchJson(url, options = {}) {
   }
 }
 
-async function recallSingleBank(cfg, bankId, query, { timeoutMs } = {}) {
+async function recallSingleBank(
+  cfg,
+  bankId,
+  query,
+  { timeoutMs, maxTokens, recallTags, recallExcludeTags } = {}
+) {
   const url = `${cfg.apiUrl}/v1/default/banks/${encodeURIComponent(bankId)}/memories/recall`;
-  const maxChars = cfg.recallMaxInputChars ?? 800;
+  const extra = normalizeExtraOptions(
+    cfg.recallOptions,
+    RECALL_BLOCKED_OPTIONS,
+    "recallOptions"
+  ).options;
   const body = {
-    query: truncateQuery(query, maxChars),
+    ...(extra || {}),
+    query: prepareRecallQuery(cfg, query),
     budget: cfg.budget,
-    max_tokens: cfg.maxTokens,
+    max_tokens: maxTokens ?? cfg.maxTokens,
   };
-  if (Array.isArray(cfg.recallTags) && cfg.recallTags.length > 0) {
-    body.tags = cfg.recallTags;
+  const effectiveTags = Array.isArray(recallTags)
+    ? recallTags
+    : Array.isArray(cfg.recallTags)
+      ? cfg.recallTags
+      : [];
+  const excludeTags = Array.isArray(recallExcludeTags)
+    ? recallExcludeTags
+    : Array.isArray(cfg.recallExcludeTags)
+      ? cfg.recallExcludeTags
+      : [];
+  if (excludeTags.length > 0) {
+    // Hindsight accepts either tags or tag_groups (not both) and ANDs top-level groups (#5375).
+    const groups = [{ not: { tags: excludeTags, match: "any_strict" } }];
+    if (effectiveTags.length > 0) {
+      groups.unshift({ tags: effectiveTags, match: cfg.recallTagsMatch });
+    }
+    body.tag_groups = groups;
+  } else if (effectiveTags.length > 0) {
+    body.tags = effectiveTags;
     body.tags_match = cfg.recallTagsMatch;
   }
   if (cfg.recallTypes?.length) {
@@ -112,8 +163,18 @@ export async function recallMemories(cfg, query, options = {}) {
     (bankId, idx) => idx === 0 || isExtraBankAvailable(stateDir, "recall", bankId, nowMs)
   );
 
+  const baseMaxTokens = cfg.maxTokens ?? 4096;
+  const perBankMaxTokens =
+    cfg.recallMaxTokensMode === "split" && banks.length > 0
+      ? Math.max(1, Math.floor(baseMaxTokens / banks.length))
+      : baseMaxTokens;
+
   if (banks.length === 1) {
-    return recallSingleBank(cfg, banks[0], query);
+    return recallSingleBank(cfg, banks[0], query, {
+      maxTokens: perBankMaxTokens,
+      recallTags: options.recallTags,
+      recallExcludeTags: options.recallExcludeTags,
+    });
   }
 
   const extraTimeoutMs = Math.max(
@@ -124,6 +185,9 @@ export async function recallMemories(cfg, query, options = {}) {
     banks.map((bankId, idx) =>
       recallSingleBank(cfg, bankId, query, {
         timeoutMs: idx === 0 ? cfg.recallTimeoutMs : extraTimeoutMs,
+        maxTokens: perBankMaxTokens,
+        recallTags: options.recallTags,
+        recallExcludeTags: options.recallExcludeTags,
       })
     )
   );
@@ -171,10 +235,15 @@ export async function recallMemories(cfg, query, options = {}) {
 
 export async function reflectMemory(cfg, query, options = {}) {
   const bankId = options.bankId || cfg.bankId;
-  const maxChars = cfg.recallMaxInputChars ?? 800;
+  const extra = normalizeExtraOptions(
+    cfg.reflectOptions,
+    REFLECT_BLOCKED_OPTIONS,
+    "reflectOptions"
+  ).options;
   const body = {
-    query: truncateQuery(query, maxChars),
-    budget: cfg.budget,
+    ...(extra || {}),
+    query: prepareRecallQuery(cfg, query),
+    budget: options.budget || cfg.reflectBudget || cfg.budget,
   };
   const tags = options.tags ?? cfg.reflectTags;
   const tagsMatch = options.tagsMatch ?? cfg.reflectTagsMatch ?? "any";
@@ -201,7 +270,13 @@ export async function reflectMemory(cfg, query, options = {}) {
 
 async function postRetainToSingleBank(cfg, bankId, item, { operationId, timeoutMs } = {}) {
   const retainAsync = cfg.retainAsync !== false;
+  const extra = normalizeExtraOptions(
+    cfg.retainOptions,
+    RETAIN_BLOCKED_OPTIONS,
+    "retainOptions"
+  ).options;
   const body = {
+    ...(extra || {}),
     items: [item],
     async: retainAsync,
   };
@@ -330,6 +405,7 @@ export async function retainTurns(
     agent = "agent",
     bankId,
     writeBanks,
+    retainTags,
     operationId,
     operationIds,
     fallbackDocumentId,
@@ -347,19 +423,21 @@ export async function retainTurns(
   const userPrefix = cfg.retainUserPrefix || "User";
   const assistantPrefix = cfg.retainAssistantPrefix || "Assistant";
 
-  // Flat message array matching Hermes 1.2.4 so Hindsight chunks by turn and merges appends cleanly.
+  // Flat message array matching Hermes 2.0.0: user -> optional tool call summary -> assistant.
   const messages = [];
   for (const t of turns) {
     const ts = t.timestamp || nowIso;
-    messages.push(
-      { role: "user", content: `${userPrefix}: ${t.user}`, timestamp: ts },
-      { role: "assistant", content: `${assistantPrefix}: ${t.assistant}`, timestamp: ts }
-    );
+    messages.push({ role: "user", content: `${userPrefix}: ${t.user}`, timestamp: ts });
+    if (Array.isArray(t.toolCalls) && t.toolCalls.length > 0) {
+      messages.push({ role: "tool", content: t.toolCalls.join("\n"), timestamp: ts });
+    }
+    messages.push({ role: "assistant", content: `${assistantPrefix}: ${t.assistant}`, timestamp: ts });
   }
   const content = JSON.stringify(messages);
   const prefix = agent === "agy" ? "agy" : agent;
-  const tags = [...new Set([...(cfg.retainTags || []), `session:${prefix}-${conversationId}`])];
-  const context = cfg.retainContext || `conversation between ${agent} and the User`;
+  const effectiveRetainTags = Array.isArray(retainTags) ? retainTags : cfg.retainTags || [];
+  const tags = [...new Set([...effectiveRetainTags, `session:${prefix}-${conversationId}`])];
+  const context = withRelayedNote(cfg.retainContext || `conversation between ${agent} and the User`);
   const retainSource = cfg.retainSource || `${prefix}-${cfg.profile}`;
   const ownDocumentId =
     fallbackDocumentId || `${prefix}-${conversationId}-${crypto.randomBytes(6).toString("hex")}`;
@@ -418,6 +496,11 @@ export async function retainNote(cfg, content, context, options = {}) {
   const nowIso = new Date().toISOString();
   const effectiveContext = context || cfg.retainContext || "manual retain";
 
+  const effectiveRetainTags = Array.isArray(options.retainTags)
+    ? options.retainTags
+    : Array.isArray(cfg.retainTags)
+      ? cfg.retainTags
+      : [];
   const buildItemForBank = () => {
     const item = {
       content: String(content),
@@ -428,8 +511,8 @@ export async function retainNote(cfg, content, context, options = {}) {
         retained_at: nowIso,
       },
     };
-    if (Array.isArray(cfg.retainTags) && cfg.retainTags.length > 0) {
-      item.tags = cfg.retainTags;
+    if (effectiveRetainTags.length > 0) {
+      item.tags = effectiveRetainTags;
     }
     if (cfg.observationScopes) {
       item.observation_scopes = cfg.observationScopes;
@@ -447,6 +530,78 @@ export async function retainNote(cfg, content, context, options = {}) {
     cooldownMs: options.cooldownMs,
     nowMs: options.nowMs,
   });
+}
+
+export async function fetchSessionContext(cfg, bankId, options = {}) {
+  const rawEntries = cfg?.sessionContext;
+  const entries =
+    Array.isArray(rawEntries) &&
+    rawEntries.length > 0 &&
+    typeof rawEntries[0] === "object" &&
+    rawEntries[0] !== null &&
+    "kind" in rawEntries[0]
+      ? rawEntries
+      : parseSessionContext(rawEntries).entries;
+  if (entries.length === 0) {
+    return "";
+  }
+
+  const targetBank = bankId || cfg.bankId;
+  const encodedBank = encodeURIComponent(targetBank);
+  const timeoutMs =
+    options.timeoutMs ?? Math.min(cfg.recallTimeoutMs || DEFAULT_SESSION_CONTEXT_TIMEOUT_MS, DEFAULT_SESSION_CONTEXT_TIMEOUT_MS);
+  const stateDir = options.stateDir || null;
+
+  const readOne = async (entry) => {
+    const encodedRef = encodeURIComponent(entry.ref);
+    if (entry.kind === "page") {
+      const primaryUrl = `${cfg.apiUrl}/v1/default/banks/${encodedBank}/pages/${encodedRef}`;
+      let doc;
+      try {
+        doc = await fetchJson(primaryUrl, { method: "GET", apiKey: cfg.apiKey, timeoutMs });
+      } catch (err) {
+        if (err.status === 404 || err.status === 405) {
+          const legacyUrl = `${cfg.apiUrl}/v1/default/banks/${encodedBank}/knowledge-base/pages/${encodedRef}`;
+          doc = await fetchJson(legacyUrl, { method: "GET", apiKey: cfg.apiKey, timeoutMs });
+        } else {
+          throw err;
+        }
+      }
+      const content = String(doc?.body ?? doc?.content ?? "").trim();
+      const name = String(doc?.name || entry.ref).trim();
+      return { name, content };
+    }
+    const mmUrl = `${cfg.apiUrl}/v1/default/banks/${encodedBank}/mental-models/${encodedRef}?detail=content`;
+    const doc = await fetchJson(mmUrl, { method: "GET", apiKey: cfg.apiKey, timeoutMs });
+    const content = String(doc?.content ?? "").trim();
+    const name = String(doc?.name || entry.ref).trim();
+    return { name, content };
+  };
+
+  const settled = await Promise.allSettled(entries.map((entry) => readOne(entry)));
+  const sections = [];
+  for (let i = 0; i < settled.length; i += 1) {
+    const entry = entries[i];
+    const outcome = settled[i];
+    if (outcome.status !== "fulfilled") {
+      if (stateDir) {
+        appendHookLog(
+          stateDir,
+          `session_context failed (${entry.kind}:${entry.ref}, bank=${targetBank}): ${outcome.reason?.message || outcome.reason}`
+        );
+      }
+      continue;
+    }
+    const { name, content } = outcome.value;
+    if (!content) {
+      continue;
+    }
+    sections.push(`## ${name}\n${content}`);
+  }
+  if (sections.length === 0) {
+    return "";
+  }
+  return `# Hindsight Session Context\nBackground from memory, read at session start.\n\n${sections.join("\n\n")}`;
 }
 
 export async function checkHealth(cfg) {
