@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tamntlib-skills-hermes",
   "version": "1.1.0",
-  "description": "Public Hermes-oriented portability and adaptation skills.",
+  "description": "Public Hermes configuration, feature, and response verification skills.",
   "author": {
     "name": "tamntlib"
   },

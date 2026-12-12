@@ -4,6 +4,20 @@ Curated built-in skills automatically synced from [`NousResearch/hermes-agent`](
 
 > **Do not install or symlink this plugin into Hermes.** Hermes already ships these built-in skills natively; mounting this plugin inside `~/.hermes/skills/` would create duplicate skill names.
 
+## Installation
+
+- **Claude Code:**
+  ```bash
+  /plugin marketplace add tamntlib/agent-plugins
+  /plugin install tamntlib-hermes-builtin-skills --marketplace tamntlib/agent-plugins
+  ```
+- **Antigravity:**
+  ```bash
+  git clone https://github.com/tamntlib/agent-plugins.git
+  agy plugin install ./agent-plugins/plugins/hermes-builtin-skills
+  ```
+- **Codex:** install `tamntlib-hermes-builtin-skills` via `.agents/plugins/marketplace.json`.
+
 ## Included Skills (15)
 
 **Upstream synced from `NousResearch/hermes-agent` (14):**

@@ -25,23 +25,25 @@ At session start or CLI invocation, the active profile resolves in strict preced
 
 ### Antigravity
 
-Install as a plugin (or register this directory in `~/.gemini/config/plugins.json`):
+Clone `tamntlib/agent-plugins` and install the plugin directory (or symlink it into `~/.gemini/config/plugins/tamntlib-agent-profiles`):
 
 ```bash
-agy plugin install /path/to/agent-profiles
+git clone https://github.com/tamntlib/agent-plugins.git
+agy plugin install ./agent-plugins/plugins/agent-profiles
 ```
 
 Antigravity automatically loads:
 - `plugin.json`
-- `hooks.json` (`SessionStart` -> `node scripts/hook.mjs agy session-start`)
+- `hooks.json` (`SessionStart` -> `node scripts/hook.mjs agy session-start`; `PreInvocation` -> `node scripts/hook.mjs agy pre-invocation` to re-inject profile context after compaction checkpoints, returning `{}` on normal turns)
 - `rules/AGENTS.md`
 - `skills/agent-profiles/SKILL.md`
 
 ### Claude Code
 
-Install from marketplace:
+Register the marketplace once, then install the plugin:
 
 ```bash
+/plugin marketplace add tamntlib/agent-plugins
 /plugin install tamntlib-agent-profiles --marketplace tamntlib/agent-plugins
 ```
 
@@ -58,10 +60,12 @@ Claude Code automatically loads:
 
 ### Codex
 
-Codex loads:
+Install `tamntlib-agent-profiles` via `.agents/plugins/marketplace.json` from the repository checkout. Codex loads:
 - `.codex-plugin/plugin.json`
 - `hooks/codex-hooks.json` (`SessionStart` -> injects `hookSpecificOutput.additionalContext`)
 - `skills/agent-profiles/SKILL.md`
+
+> **Hermes:** Do **not** install this plugin into Hermes. Hermes has native multi-profile support (`hermes profile`); configure `AGENT_PROFILE=<profile>` in each Hermes profile's `.env` and add `AGENT_PROFILE` to `terminal.env_passthrough` in `config.yaml` instead.
 
 ### Optional CLI Usage (No Global Install Needed)
 

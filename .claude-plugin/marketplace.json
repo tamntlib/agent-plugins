@@ -22,7 +22,7 @@
       "name": "tamntlib-agent-hindsight",
       "source": "./plugins/agent-hindsight",
       "description": "Cross-platform, zero-dependency Hindsight memory bridge (auto-recall, auto-retain, MCP proxy, CLI) for Antigravity, Claude Code, and Codex.",
-      "version": "1.2.0",
+      "version": "2.0.0",
       "author": {
         "name": "tamntlib"
       },
@@ -43,7 +43,7 @@
     {
       "name": "tamntlib-skills-hermes",
       "source": "./plugins/skills-hermes",
-      "description": "Public Hermes-oriented portability and adaptation skills.",
+      "description": "Public Hermes configuration, feature, and response verification skills.",
       "version": "1.1.0",
       "author": {
         "name": "tamntlib"

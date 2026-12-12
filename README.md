@@ -10,15 +10,22 @@ A public multi-plugin marketplace monorepo for **Antigravity**, **Claude Code**,
 | `tamntlib-agent-hindsight` | `plugins/agent-hindsight/` | Cross-platform, zero-dep Hindsight memory bridge (auto-recall, background auto-retain, MCP proxy, CLI) | Antigravity, Claude Code, Codex |
 | `tamntlib-skills` | `plugins/skills/` | 18 reusable cross-agent engineering workflows and profile-isolated integration skills | Antigravity, Claude Code, Codex, Hermes |
 | `tamntlib-hermes-builtin-skills` | `plugins/hermes-builtin-skills/` | Curated built-in skills synced from `NousResearch/hermes-agent` (MIT) for non-Hermes agents | Antigravity, Claude Code, Codex |
-| `tamntlib-skills-hermes` | `plugins/skills-hermes/` | Public Hermes-oriented portability and adaptation skills | Hermes |
+| `tamntlib-skills-hermes` | `plugins/skills-hermes/` | 3 public Hermes configuration, feature, and response verification skills | Hermes |
+| `hermes-cdp-cleanup` | `plugins/hermes-cdp-cleanup/` | Standalone Hermes plugin that stops per-task `browser_exec` CDP supervisors after each turn (`NousResearch/hermes-agent#154330` workaround) | Hermes |
+
+## Prerequisites
+
+- **Node.js >= 18** on `PATH` for `tamntlib-agent-profiles` and `tamntlib-agent-hindsight`.
+- A running **Hindsight API server** (default `http://127.0.0.1:8888`) if you use `tamntlib-agent-hindsight`.
 
 ## Installation
 
 ### Claude Code
 
-Add the marketplace once, then install only the plugins you need:
+Register the marketplace once, then install only the plugins you need (do **not** install Hermes-only plugins `tamntlib-skills-hermes` or `hermes-cdp-cleanup`):
 
 ```bash
+/plugin marketplace add tamntlib/agent-plugins
 /plugin install tamntlib-agent-profiles --marketplace tamntlib/agent-plugins
 /plugin install tamntlib-agent-hindsight --marketplace tamntlib/agent-plugins
 /plugin install tamntlib-skills --marketplace tamntlib/agent-plugins
@@ -27,22 +34,50 @@ Add the marketplace once, then install only the plugins you need:
 
 ### Antigravity
 
-Install individual plugins by subfolder URL or local symlink under `~/.gemini/config/plugins/<plugin-name>`:
+Clone the repository and install individual plugin directories with `agy plugin install` (or symlink each directory into `~/.gemini/config/plugins/<plugin-name>` for live updates; do **not** install Hermes-only plugins):
 
 ```bash
-agy plugin install https://github.com/tamntlib/agent-plugins/tree/main/plugins/agent-profiles
-agy plugin install https://github.com/tamntlib/agent-plugins/tree/main/plugins/agent-hindsight
-agy plugin install https://github.com/tamntlib/agent-plugins/tree/main/plugins/skills
-agy plugin install https://github.com/tamntlib/agent-plugins/tree/main/plugins/hermes-builtin-skills
+git clone https://github.com/tamntlib/agent-plugins.git
+agy plugin install ./agent-plugins/plugins/agent-profiles
+agy plugin install ./agent-plugins/plugins/agent-hindsight
+agy plugin install ./agent-plugins/plugins/skills
+agy plugin install ./agent-plugins/plugins/hermes-builtin-skills
 ```
 
 ### Codex
 
-Use `.agents/plugins/marketplace.json` to install `tamntlib-agent-profiles`, `tamntlib-agent-hindsight`, `tamntlib-skills`, or `tamntlib-hermes-builtin-skills`.
+Register `.agents/plugins/marketplace.json` from your checkout to install `tamntlib-agent-profiles`, `tamntlib-agent-hindsight`, `tamntlib-skills`, or `tamntlib-hermes-builtin-skills` (skip `tamntlib-skills-hermes`, which is Hermes-only). On Codex, `tamntlib-agent-hindsight` uses `SessionStart` + `Stop` hooks and exposes MCP `recall`/`reflect`/`retain` tools.
 
 ### Hermes
 
-To avoid loading non-Hermes plugin skills (or duplicating Hermes built-in skills), link or reference only `plugins/skills/skills` and `plugins/skills-hermes/skills` — do **not** link `plugins/hermes-builtin-skills/` or clone the whole monorepo inside `~/.hermes/skills/`.
+Do **not** install `plugins/hermes-builtin-skills/`, `plugins/agent-profiles/`, or `plugins/agent-hindsight/` into Hermes (Hermes already ships built-in skills, native `hermes profile`, and its own official `hindsight` plugin), and do **not** clone the whole monorepo inside `~/.hermes/skills/`.
+
+Expose only `plugins/skills/skills` and `plugins/skills-hermes/skills` using one of two patterns:
+
+- **Read-only (Linux / macOS, no root required):** add both directories to `skills.external_dirs` in `~/.hermes/config.yaml`:
+  ```yaml
+  skills:
+    external_dirs:
+      - /path/to/agent-plugins/plugins/skills/skills
+      - /path/to/agent-plugins/plugins/skills-hermes/skills
+  ```
+- **Editable / Background-Curator-managed (Linux):** use `mount --bind` (and `/etc/fstab` with `bind,nofail`) into `~/.hermes/skills/tamntlib/{skills,skills-hermes}` instead of directory symlinks, because Hermes `skill_manage` (`Path.rglob("SKILL.md")`) does not traverse directory symlinks.
+
+If you use Hermes multi-profile (`default`, `work`, etc.) with profile-scoped skills under `tamntlib-skills`, set `AGENT_PROFILE=<profile>` in each profile's `.env` (`~/.hermes/.env`, `~/.hermes/profiles/<name>/.env`) **and** allowlist `AGENT_PROFILE` under `terminal.env_passthrough` in each profile's `config.yaml` (then restart `hermes-gateway`):
+
+```yaml
+terminal:
+  env_passthrough:
+    - AGENT_PROFILE
+```
+
+Without `terminal.env_passthrough`, Hermes's `execute_code` sandbox strips `AGENT_PROFILE` by default, and `gateway.multiplex_profiles` will not inject per-profile `AGENT_PROFILE` values into `terminal` or `execute_code` subprocesses.
+
+Standalone Hermes plugins can be installed directly by subdirectory:
+
+```bash
+hermes plugins install https://github.com/tamntlib/agent-plugins#plugins/hermes-cdp-cleanup --enable
+```
 
 ## Profile & Configuration Convention
 

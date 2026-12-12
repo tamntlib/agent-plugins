@@ -41,9 +41,10 @@ Drive a real Chromium browser from the command line via the standalone `agent-br
 ## Shared-Browser Safety & Authority Rules
 
 - **Always isolate by `--session` + `--pin-tab`:** Derive a stable session name per task/worktree (`SESSION="$(agent-browser session id --scope worktree --prefix task)"`) and pass `--session "$SESSION"` on every command. Enable `--pin-tab` on first attach (or via `"pinTab": true` in `~/.agent-browser/config.json`) so commands strictly bind to your own tab and fail closed with `tab_gone` instead of hijacking another client's tab.
-- **Start with `open <url>`, not `tab new`:** On first attach with `--pin-tab`, `open <url>` opens and binds a single fresh tab without touching existing tabs. Calling `tab new` first creates an extra leftover blank tab.
+- **Start with `open <url>`, recover `tab_gone` with `tab new <url>`:** On first attach with `--pin-tab`, `open <url>` opens and binds a single fresh tab without touching existing tabs (calling `tab new` unconditionally on a fresh session leaves an extra blank tab). When reusing a session name after a prior `tab close` + `close`, `agent-browser` keeps the closed target binding and `open <url>` fails with `tab_gone`—recover by running `tab new <url>` with `--pin-tab` to bind a fresh tab.
 - **Never disturb other clients' tabs or close the browser:** Only close your own pinned tab; never run `agent-browser close --all` on a shared machine.
-- **Always clean up tab + daemon when done:** Run `tab close` followed by `close` on your session. In CDP mode, `close` stops only the `agent-browser` daemon and detaches its WebSocket—keeping the shared CDP service alive, letting its idle timeout reclaim resources, and immediately releasing the slot if a single-instance profile router is in use.
+- **Always clean up tab + daemon when done:** Register a `finally` or `trap EXIT` before the first attach. With the same profile and `--session`, run `tab close` for your pinned tab, then attempt `close` even if attach, the task, or `tab close` failed. Report cleanup errors without masking the original failure. For tasks that span separate tool calls, clean up explicitly at task end or on error; do not install a trap in a shell that exits between browser commands. With external CDP, `close` detaches the daemon without shutting down the shared browser. Server-side idle cleanup or profile switching can still depend on other CDP clients detaching.
+- **Set an idle backstop for unattended automation only:** In `agent-browser` 0.44.0, externally attached browsers are exempt from the default daemon idle shutdown. Pass an explicit `--idle-timeout` on the first attach (and on `tab new` recovery), longer than the longest expected gap between commands. Do not apply it globally or to interactive login/debugging sessions. Idle expiry detaches the daemon; it does not replace `tab close`.
 - **Fail closed on profile lock (`HTTP 409`):** When a single-instance profile router rejects attach with `409 Conflict` because another profile currently holds an active connection, stop and report which profile is busy; never terminate another profile's active session without explicit user confirmation.
 - **Shared cookie/storage boundary:** Clients attaching to the same CDP profile share cookies and storage. Keep sensitive logins strictly within their own profile endpoint, and never print, log, or commit cookies, tokens, or credentials.
 - **Write & auth gate:** Read-only inspection is the default. Logins, form submissions, state-changing clicks, postings, uploads, and downloads require explicit user approval naming the target site and action.
@@ -51,10 +52,16 @@ Drive a real Chromium browser from the command line via the standalone `agent-br
 
 ## Core Workflow
 
-```bash
-SESSION="$(agent-browser session id --scope worktree --prefix task)"
+Run this example as a standalone Bash script after resolving the CDP endpoint above. Use a distinct `--prefix` when running multiple tasks concurrently in the same worktree.
 
-# Resolve profile-scoped AGENT_BROWSER_CDP automatically when agent-profiles is installed
+```bash
+(
+set -e
+SESSION="$(agent-browser session id --scope worktree --prefix task)"
+IDLE_TIMEOUT=5m  # Example only; size for this automation task.
+TAB_READY=0
+
+# Keep the same profile route on every command, including cleanup.
 run_ab() {
   if [ -z "${AGENT_BROWSER_CDP:-}" ] && command -v agent-profiles >/dev/null 2>&1; then
     agent-profiles exec -- agent-browser "$@"
@@ -63,25 +70,43 @@ run_ab() {
   fi
 }
 
-# 1. Attach to the active profile's CDP endpoint with a fresh pinned tab
-run_ab --session "$SESSION" --pin-tab open "https://example.com"
+cleanup() {
+  local task_rc=$? cleanup_rc=0 close_rc=0
+  trap - EXIT
+  if [ "$TAB_READY" = 1 ]; then
+    run_ab --session "$SESSION" tab close || {
+      cleanup_rc=$?
+      printf 'Cleanup: tab close failed for %s (exit %s)\n' "$SESSION" "$cleanup_rc" >&2
+    }
+  fi
+  run_ab --session "$SESSION" close || {
+    close_rc=$?
+    printf 'Cleanup: close failed for %s (exit %s)\n' "$SESSION" "$close_rc" >&2
+  }
+  [ "$task_rc" = 0 ] || exit "$task_rc"
+  [ "$cleanup_rc" = 0 ] || exit "$cleanup_rc"
+  exit "$close_rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# 2. Inspect interactive elements via accessibility snapshot (preferred over screenshots)
+# Bind a tab before navigating to the task URL so a navigation error still closes it.
+if out="$(run_ab --session "$SESSION" --pin-tab --idle-timeout "$IDLE_TIMEOUT" open about:blank 2>&1)"; then
+  :
+else
+  open_rc=$?
+  case "$out" in
+    *tab_gone*) run_ab --session "$SESSION" --pin-tab --idle-timeout "$IDLE_TIMEOUT" tab new about:blank ;;
+    *) printf '%s\n' "$out" >&2; exit "$open_rc" ;;
+  esac
+fi
+TAB_READY=1
+
+run_ab --session "$SESSION" open "https://example.com"
 run_ab --session "$SESSION" snapshot -i
-
-# 3. Act on @eN refs from the latest snapshot, then re-snapshot after page changes
-run_ab --session "$SESSION" click @e1
-run_ab --session "$SESSION" wait --load networkidle
-run_ab --session "$SESSION" snapshot -i
-
-# 4. Inspect diagnostics or capture visual evidence when needed
-run_ab --session "$SESSION" console
-run_ab --session "$SESSION" errors
-run_ab --session "$SESSION" screenshot /tmp/page.png
-
-# 5. Clean up ONLY your pinned tab and detach the daemon (releases profile slot)
-run_ab --session "$SESSION" tab close
-run_ab --session "$SESSION" close
+# Use refs from the latest snapshot for authorized actions only; re-snapshot after changes.
+)
 ```
 
 ### Efficiency & Deep Reference
@@ -100,5 +125,5 @@ run_ab --session "$SESSION" close
 ## Verification & Reporting
 
 - Verify navigation and authorized UI mutations with a fresh `get url` / `get title` / `snapshot -i` (or screenshot when visual proof is required).
-- Confirm `tab close` and `close` completed cleanly so no orphaned tabs or idle daemons remain attached to the CDP endpoint.
+- Confirm `tab close` succeeded for the task tab and check `agent-browser session list` in the same namespace to verify the task daemon is gone. Report any unverified cleanup rather than assuming the idle backstop removed the tab.
 - Report the visited URLs, active profile/endpoint used (without secrets), verified findings, console/page errors, and any blocked or unverified steps.

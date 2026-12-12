@@ -1,7 +1,7 @@
 ---
 name: minimal-override-configuration
 description: Use when auditing/pruning overrides, resolving precedence, or default changes.
-version: 1.9.0
+version: 1.10.0
 author: tamntlib
 license: Apache-2.0
 platforms:
@@ -65,7 +65,7 @@ An audit returns candidates and evidence without modifying files. For authorized
 
 ## Presence-Sensitive Keys and Schema Metadata
 
-Absence from a central defaults map does not prove a key is unused; inspect extension, compatibility, and component-specific readers, and verify omission through the real resolver before claiming equivalence. Not every value equal to a runtime default is removable: schema or version markers may be operational metadata whose removal triggers spurious migration checks, so verify metadata keys with the installed validator and retain the minimal marker needed for a clean current-version status. Config cleanup never authorizes credential migration, unrelated data cleanup, or unrequested restarts; if removing a literal secret in favor of an environment reference is separately authorized, verify the scoped secret exists and matches without printing it before editing.
+Absence from a central defaults map does not prove a key is unused; inspect extension, compatibility, and component-specific readers, and verify omission through the real resolver before claiming equivalence. Not every value equal to a runtime default is removable: schema or version markers may be operational metadata whose removal triggers spurious migration checks, so verify metadata keys with the installed validator and retain the minimal marker needed for a clean current-version status. Config cleanup never authorizes credential migration, unrelated data cleanup, or unrequested restarts. When checking defaults or verifying secrets (including an authorized migration from a literal secret to an environment reference), inspect schema/image metadata or exact allowlisted non-secret keys only—never dump whole runtime environment objects or interpolated rendered configs that expose secrets.
 
 ## Changing the Canonical Default
 
