@@ -2,10 +2,10 @@
 
 Reusable cross-agent workflows and profile-isolated integration skills packaged as a standalone plugin inside [`tamntlib/agent-plugins`](https://github.com/tamntlib/agent-plugins).
 
-## Included Skills (18)
+## Included Skills (19)
 
 - **Profile-isolated integrations (`~/.config/tamntlib-skills/{profile}/{skill}/`, default `{profile}` = `default`):**
-  `backlog`, `discord`, `facebook`, `gh`, `gws`, `microsoft-graph`, `microsoft-teams`, `slack`, `telegram`
+  `agent-vault`, `backlog`, `discord`, `facebook`, `gh`, `gws`, `microsoft-graph`, `microsoft-teams`, `slack`, `telegram`
 - **Cloud & browser CLI workflows (native CLI profile/configuration contracts):**
   `agent-browser`, `aws`, `gcloud`
 - **General engineering & agent workflows:**

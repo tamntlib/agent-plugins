@@ -8,7 +8,7 @@ A public multi-plugin marketplace monorepo for **Antigravity**, **Claude Code**,
 |---|---|---|---|
 | `tamntlib-agent-profiles` | `plugins/agent-profiles/` | Cross-platform, zero-dep multi-profile isolation (`SessionStart` hooks, `CLAUDE_ENV_FILE`, rules, skill, CLI) | Antigravity, Claude Code, Codex |
 | `tamntlib-agent-hindsight` | `plugins/agent-hindsight/` | Cross-platform, zero-dep Hindsight memory bridge (auto-recall, background auto-retain, MCP proxy, CLI) | Antigravity, Claude Code, Codex |
-| `tamntlib-skills` | `plugins/skills/` | 18 reusable cross-agent engineering workflows and profile-isolated integration skills | Antigravity, Claude Code, Codex, Hermes |
+| `tamntlib-skills` | `plugins/skills/` | 19 reusable cross-agent engineering workflows and profile-isolated integration skills | Antigravity, Claude Code, Codex, Hermes |
 | `tamntlib-hermes-builtin-skills` | `plugins/hermes-builtin-skills/` | Curated built-in skills synced from `NousResearch/hermes-agent` (MIT) for non-Hermes agents | Antigravity, Claude Code, Codex |
 | `tamntlib-skills-hermes` | `plugins/skills-hermes/` | 3 public Hermes configuration, feature, and response verification skills | Hermes |
 | `hermes-cdp-cleanup` | `plugins/hermes-cdp-cleanup/` | Standalone Hermes plugin that stops per-task `browser_exec` CDP supervisors after each turn (`NousResearch/hermes-agent#154330` workaround) | Hermes |
