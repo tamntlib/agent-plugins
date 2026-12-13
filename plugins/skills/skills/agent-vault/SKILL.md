@@ -389,6 +389,7 @@ EOF
 ```
 
 ### 7. Create New Login Item with Generated Password (Approval Required)
+Default password generation policy (unless the user or target service specifies stricter rules): **length `14`**, include **`A-Z`**, **`a-z`**, **`0-9`**, **`!@#$%^&*`**, **minimum `1` number**, **minimum `1` special**, and **avoid ambiguous characters** (`bw generate -ulns --length 14 --minNumber 1 --minSpecial 1 --ambiguous`). Generate directly into the Bitwarden item or subshell consumer—never print generated passwords to chat/logs unless the user explicitly asks for raw output.
 ```bash
 (
   set -euo pipefail
@@ -411,7 +412,7 @@ EOF
       | jq --arg org "$ORG" --arg col "$COL" --arg name "$NAME" \
         "[.[] | select(.type == 1 and (if \$col != \"\" then (.organizationId == \$org and ((.collectionIds // []) | index(\$col) != null)) else (.organizationId == null) end) and .name == \$name)] | length")
     [ "$EXISTS" -eq 0 ] || { echo "Login item already exists in vault scope: $NAME" >&2; exit 1; }
-    GEN_PW=$(bw generate -ulns --length 24)
+    GEN_PW=$(bw generate -ulns --length 14 --minNumber 1 --minSpecial 1 --ambiguous)
     CREATED=$(bw get template item \
       | PW="$GEN_PW" jq -c \
         --arg org "$ORG" --arg col "$COL" --arg name "$NAME" \
