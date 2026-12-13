@@ -1,6 +1,6 @@
 ---
 name: agent-vault
-description: Use when discovering, injecting, creating, or managing profile-isolated credentials (logins, passwords, TOTP, secrets, and RAM-only SSH keys) via Bitwarden CLI without exposing secret values.
+description: Use whenever creating, loading, rotating, or using SSH keys, logins, passwords, TOTP, or secrets—stores credentials in Bitwarden CLI and keeps SSH private keys RAM-only instead of plaintext files in ~/.ssh.
 version: 0.1.0
 author: tamntlib
 license: Apache-2.0
