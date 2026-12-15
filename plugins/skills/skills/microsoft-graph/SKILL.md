@@ -37,16 +37,16 @@ Access Microsoft Graph resources (files, SharePoint, Teams, mail, calendars, wor
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/tenant override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/microsoft-graph/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/microsoft-graph/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/microsoft-graph/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
 - **Variables (`.env`):** Required non-secret context IDs: `MSGRAPH_CLIENT_ID` (selected app registration) and `MSGRAPH_TENANT_ID` (selected auth authority). Delegated device-code flow has no access-token or client-secret env var.
-- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/microsoft-graph` is absent.
-- **Account record file:** Store serialized `AuthenticationRecord` metadata at `{config_dir}/auth_record.json` (`0600` permissions; or `{config_dir}/auth_record.<account_alias>.json` when one profile uses multiple accounts).
+- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/microsoft-graph/{target}` is absent.
+- **Account record file:** Store serialized `AuthenticationRecord` metadata at `{config_dir}/auth_record.json` (`0600` permissions; or `{config_dir}/auth_record.<account_alias>.json` when one target uses multiple accounts).
 
 ### Authority Selection Rules
 
@@ -97,10 +97,12 @@ from azure.identity import DeviceCodeCredential, TokenCachePersistenceOptions
 from msgraph import GraphServiceClient
 
 
-def make_client(*, profile, scopes, account_type, authentication_record=None,
+def make_client(*, profile, scopes, account_type, target="default", authentication_record=None,
                 cache_persistence_options=None, prompt_callback=None):
     if not isinstance(profile, str) or not profile.strip() or "/" in profile or "\\" in profile or profile.strip() in {".", ".."}:
         raise ValueError("Pass the resolved active profile name (e.g., 'personal', 'work', or 'default')")
+    if not isinstance(target, str) or not target.strip() or "/" in target or "\\" in target or target.strip() in {".", ".."}:
+        raise ValueError("Pass the resolved target name (e.g., 'default' or a project override)")
     if isinstance(scopes, str) or not scopes:
         raise ValueError("Pass the documented task scopes as a non-empty list")
     if account_type not in {"personal", "work"}:
@@ -117,7 +119,8 @@ def make_client(*, profile, scopes, account_type, authentication_record=None,
     if account_type == "work" and authority in {"consumers", "common"}:
         raise RuntimeError("Work task requires organizations or the selected resource tenant")
     if cache_persistence_options is None:
-        cache_persistence_options = TokenCachePersistenceOptions(name=f"microsoft-graph-{profile.strip()}")
+        cache_suffix = profile.strip() if target.strip() == "default" else f"{profile.strip()}-{target.strip()}"
+        cache_persistence_options = TokenCachePersistenceOptions(name=f"microsoft-graph-{cache_suffix}")
     credential = DeviceCodeCredential(
         client_id=values["MSGRAPH_CLIENT_ID"],
         tenant_id=values["MSGRAPH_TENANT_ID"],
@@ -135,7 +138,7 @@ Keep identical preflight and post-login checks in custom adapters or direct cred
 
 Use SDK-managed persistent MSAL caching (`TokenCachePersistenceOptions`) rather than per-task memory-only login; let the SDK manage serialization, locking, reload, and refresh instead of writing custom token files.
 
-- **Cache name & location:** Parameterize the cache name by the resolved active profile (`TokenCachePersistenceOptions(name=f"microsoft-graph-{profile}")`) so distinct profiles (e.g., `personal` vs. `work`) never share a token cache and stay isolated from shared `msal.cache`. Reuse the same profile-scoped name across processes and always validate the target account independently (one named cache can hold multiple accounts within a profile). Let the SDK pick its native path outside repositories, skill directories, scratch dirs, and agent config homes (Linux default marker area: `~/.IdentityService/`; with LibSecret, Secret Service may store the encrypted payload separately). Never copy, parse, or commit the SDK cache.
+- **Cache name & location:** Parameterize the cache name by `{profile}` and `{target}` (`microsoft-graph-{profile}` for `default`, and `microsoft-graph-{profile}-{target}` for named overrides) so distinct profiles and overrides never share a token cache and stay isolated from shared `msal.cache`. Reuse the same scoped name across processes and always validate the target account independently (one named cache can hold multiple accounts within a target). Let the SDK pick its native path outside repositories, skill directories, scratch dirs, and agent config homes (Linux default marker area: `~/.IdentityService/`; with LibSecret, Secret Service may store the encrypted payload separately). Never copy, parse, or commit the SDK cache.
 - **Account record:** After the Context Gate passes, save `AuthenticationRecord.serialize()` to `{config_dir}/auth_record.json` (or `{config_dir}/auth_record.<account_alias>.json` when one profile uses multiple accounts) with owner-only `0600` permissions inside the `0700` `{config_dir}` (the SDK does not auto-save records; keep records outside repositories, skill dirs, and scratch dirs). Reload via `AuthenticationRecord.deserialize()`, validate account/app/authority/tenant, and pass as `authentication_record` with auto-auth disabled and matching CAE mode. Never inspect raw token caches to discover accounts.
 - **Encryption & reuse verification:** Keep platform encryption enabled by default; if unavailable, report the blocker rather than silently falling back to memory-only, installing services, or enabling plaintext (`allow_unencrypted_storage=True` requires explicit approval and owner-only files). Verify reuse in a separate process without prompting; persistence does not prevent reauth on revocation, expiry, policy changes, or new consent.
 

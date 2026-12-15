@@ -55,6 +55,7 @@ class CredentialTests(unittest.TestCase):
             for config in (
                 root / '.config' / 'tamntlib-skills' / 'backlog',
                 root / '.config' / 'tamntlib-skills' / 'default' / 'backlog',
+                root / '.config' / 'tamntlib-skills' / 'default' / 'backlog' / 'default',
             ):
                 config.mkdir(parents=True, mode=0o700)
                 file = config / '.env'

@@ -8,7 +8,7 @@ A public multi-plugin marketplace monorepo for **Antigravity**, **Claude Code**,
 |---|---|---|---|
 | `tamntlib-agent-profiles` | `plugins/agent-profiles/` | Cross-platform, zero-dep multi-profile isolation (`SessionStart` hooks, `CLAUDE_ENV_FILE`, rules, skill, CLI) | Antigravity, Claude Code, Codex |
 | `tamntlib-agent-hindsight` | `plugins/agent-hindsight/` | Cross-platform, zero-dep Hindsight memory bridge (auto-recall, background auto-retain, MCP proxy, CLI) | Antigravity, Claude Code, Codex |
-| `tamntlib-skills` | `plugins/skills/` | 19 reusable cross-agent engineering workflows and profile-isolated integration skills | Antigravity, Claude Code, Codex, Hermes |
+| `tamntlib-skills` | `plugins/skills/` | 20 reusable cross-agent engineering workflows and profile-isolated integration skills | Antigravity, Claude Code, Codex, Hermes |
 | `tamntlib-hermes-builtin-skills` | `plugins/hermes-builtin-skills/` | Curated built-in skills synced from `NousResearch/hermes-agent` (MIT) for non-Hermes agents | Antigravity, Claude Code, Codex |
 | `tamntlib-skills-hermes` | `plugins/skills-hermes/` | 3 public Hermes configuration, feature, and response verification skills | Hermes |
 | `hermes-cdp-cleanup` | `plugins/hermes-cdp-cleanup/` | Standalone Hermes plugin that stops per-task `browser_exec` CDP supervisors after each turn (`NousResearch/hermes-agent#154330` workaround) | Hermes |
@@ -82,7 +82,7 @@ hermes plugins install https://github.com/tamntlib/agent-plugins#plugins/hermes-
 ## Profile & Configuration Convention
 
 - Single environment variable: `AGENT_PROFILE` (defaults to `default` when unset).
-- Skill integration credentials live under `~/.config/tamntlib-skills/{profile}/{skill}/` (`0700` dirs, `0600` files).
+- Skill integration credentials live under `~/.config/tamntlib-skills/{profile}/{skill}/{target}/` (`0700` dirs, `0600` files), where `{target}` is `default` (optional profile default) or `{name}` (project/workspace/env override).
 - `tamntlib-agent-profiles` config lives under `~/.config/agent-profiles/config.json` (Windows: `%APPDATA%\agent-profiles\config.json`).
 - `tamntlib-agent-hindsight` config lives under `~/.config/agent-hindsight/{profile}/` (Windows: `%APPDATA%\agent-hindsight\{profile}\`).
 

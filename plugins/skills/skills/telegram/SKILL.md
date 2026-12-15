@@ -72,14 +72,14 @@ Replace the path with this skill's actual location. Account aliases passed to `-
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/bot/account override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/telegram/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/telegram/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/telegram/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
 - **Variables (`.env`, Linux-only):** Required: `TDLIB_API_ID`, `TDLIB_API_HASH`, `TDLIB_DATABASE_KEY`. Optional: `TDLIB_BOT_TOKEN` (nonempty selects bot login; explicitly empty selects user login), `TDLIB_STATE_DIR`, `TDLIB_ROOT`. Load before importing `scripts/tdlib.py`.
-- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/telegram` is absent.
-- **Multi-account within one profile:** `{config_dir}/.env` stores one default credential set. When running multiple user and/or bot accounts under the same profile, store separate `0600` per-account env files (e.g., `{config_dir}/<account>.env`) or supply per-invocation child env overrides (passing `TDLIB_BOT_TOKEN=""` for user accounts if the default `.env` sets a bot token), and keep distinct `--account` aliases and `TDLIB_DATABASE_KEY` values per database.
+- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/telegram/{target}` is absent.
+- **Multi-account within one profile:** Prefer distinct `{target}` directories (`~/.config/tamntlib-skills/{profile}/telegram/{name}/.env`) with distinct `--account` aliases and `TDLIB_DATABASE_KEY` values per database (or per-invocation child env overrides, passing `TDLIB_BOT_TOKEN=""` for user accounts if the loaded `.env` sets a bot token).
 - **Account alias format:** Unlike hyphenated `{profile}` names, `tdlib.py` `--account` / `session()` aliases allow only `[a-z0-9_]` (no hyphens).

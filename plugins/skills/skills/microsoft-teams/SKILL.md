@@ -29,15 +29,15 @@ Direct signed-in Microsoft Teams Web internal APIs for chats, channels, threads,
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/tenant override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/microsoft-teams/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/microsoft-teams/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/microsoft-teams/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
-- **Variables (`.env`):** Required: `TEAMS_CONTEXT` (isolation namespace—either a plain identifier matching `[A-Za-z0-9._-]+`, such as `personal` or `work`, which `scripts/teams_session.py` hashes literally independent of CWD, or an absolute filesystem path, which need not exist; avoid relative paths like `./...`). No token env vars: pass `--email`, `--tenant`, and `--account-type` from task context and configure encrypted storage via `XDG_DATA_HOME` or `--store-dir`.
-- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; missing/empty fails closed with `teams_context_missing`); otherwise read `{config_dir}/.env`. No host-default fallback when `default/microsoft-teams` is absent.
+- **Variables (`.env`):** Required: `TEAMS_CONTEXT` (isolation namespace—either a plain identifier matching `[A-Za-z0-9._-]+`, such as `personal`, `work`, or `work-acme`, which `scripts/teams_session.py` hashes literally independent of CWD, or an absolute filesystem path, which need not exist; avoid relative paths like `./...`). No token env vars: pass `--email`, `--tenant`, and `--account-type` from task context and configure encrypted storage via `XDG_DATA_HOME` or `--store-dir`.
+- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; missing/empty fails closed with `teams_context_missing`); otherwise read `{config_dir}/.env`. No host-default fallback when `default/microsoft-teams/{target}` is absent.
 
 ## Portable Linux Client (`scripts/`)
 

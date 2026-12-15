@@ -34,16 +34,16 @@ Discover, blindly inject, create, and manage profile-scoped credentials—logins
 
 - `bw` (Bitwarden CLI) and `jq` available on `PATH`; verify with `bw --version` and `jq --version`. Reuse existing installations and request explicit approval before installing host packages.
 - For SSH workflows (optional): OpenSSH (`ssh`, `ssh-add`, `ssh-keygen`) and a running `ssh-agent` socket.
-- Profile config present at `~/.config/tamntlib-skills/{profile}/agent-vault/config.json` (see **First-Time Setup** below).
+- Target vault config present at `~/.config/tamntlib-skills/{profile}/agent-vault/{target}/config.json` (where `{target}` is `default` or a project/server override `{name}`; see **First-Time Setup** below).
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/agent-vault`.
-  - **Active profile present:** Consult only `{config_dir}/config.json` and fail closed if missing, invalid, or locked—never fall back to `default`, another profile, or an unscoped host Bitwarden vault.
-  - **No profile active (`default`):** Consult `~/.config/tamntlib-skills/default/agent-vault/config.json`; fail closed if missing. Never fall back to an arbitrary personal Bitwarden vault.
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the profile's default vault, or `{name}` for a project/server override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/agent-vault/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/agent-vault/{target}`.
+  - **Fail-closed target & profile isolation:** Every `{target}` is self-contained with its own `config.json`, `bw-data/` (`BITWARDENCLI_APPDATA_DIR`), and `session` (`BW_SESSION`)—even when two profiles or targets log in to the same Bitwarden account, each keeps an independent CLI data dir and session. If an explicit or declared `{target}` override is missing, invalid, or locked, fail closed—never fall back to `default/`. When an active profile is present, consult only `{config_dir}/config.json` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or an unscoped host Bitwarden vault.
+  - **No profile active (`default`):** Consult `~/.config/tamntlib-skills/default/agent-vault/{target}/config.json`; fail closed if missing. Never fall back to an arbitrary personal Bitwarden vault.
 - **Vault scope boundary (mandatory):**
   - *Collection-scoped mode:* Both `organization_id` and `collection_id` are set in `config.json`. Every `list`, `get`, and `create` MUST enforce `.organizationId == $org and ((.collectionIds // []) | index($col) != null)`.
-  - *Dedicated-account mode:* Both `organization_id` and `collection_id` are `null`/omitted, and `bw_appdata_dir` + `session_file` point to a dedicated non-personal Bitwarden account. Every `list` and `get` enforces `.organizationId == null`.
+  - *Dedicated-account mode:* Both `organization_id` and `collection_id` are `null`/omitted, and `bw_appdata_dir` + `session_file` live in `{config_dir}/bw-data` and `{config_dir}/session` for a dedicated non-personal Bitwarden account. Every `list` and `get` enforces `.organizationId == null`.
   - *Invalid partial config:* Setting only one of `organization_id` or `collection_id` MUST fail closed.
   - **Critical `bw list` filter rule:** Bitwarden CLI combines multiple filter flags (`--url`, `--collectionid`, `--organizationid`) with logical **OR**, while `--search` + `--collectionid` uses **AND**. Pass at most `--collectionid` (+ optional `--search`)—never combine `--collectionid` with `--url` or `--organizationid`—and always re-check scope in `jq`.
 - **Secret handling:**
@@ -60,36 +60,34 @@ Follow these steps when `{config_dir}/config.json` does not exist yet (never col
 1. **Create an isolated Bitwarden account for agent use** (never link a human's primary personal vault directly):
    - *Option A — Auto-sync to other devices (recommended):* Create a Bitwarden Organization (the Free tier allows 2 users and 2 collections), add the secondary account with Member Role **`User`** and Collection permission **`Can edit`** on dedicated profile collection(s) (e.g., `Personal`, `Work`), then **Confirm** the member from the primary account.
    - *Option B — Standalone bot vault:* Use a dedicated Bitwarden account directly with no Organization.
-2. **Authenticate privately outside chat** (run by the user in a private terminal):
+2. **Authenticate privately outside chat** (run by the user in a private terminal; repeat per independent `{profile}` / `{target}`):
    ```bash
+   TARGET_DIR="$HOME/.config/tamntlib-skills/<profile>/agent-vault/<target>"  # <target> = default or <name>
+   mkdir -p "$TARGET_DIR/bw-data" && chmod 700 "$TARGET_DIR" "$TARGET_DIR/bw-data"
+
    # Optional: only for self-hosted Bitwarden / Vaultwarden or EU cloud
-   bw config server https://<your-bitwarden-url>
+   BITWARDENCLI_APPDATA_DIR="$TARGET_DIR/bw-data" bw config server https://<your-bitwarden-url>
 
-   # Optional: isolate CLI data dir when running multiple Bitwarden accounts
-   # export BITWARDENCLI_APPDATA_DIR="$HOME/.config/tamntlib-skills/<profile>/agent-vault/bw-data"
-   bw login
-
-   mkdir -p ~/.config/tamntlib-skills/_shared/agent-vault && chmod 700 ~/.config/tamntlib-skills/_shared/agent-vault
-   umask 077 && bw unlock --raw > ~/.config/tamntlib-skills/_shared/agent-vault/session
+   BITWARDENCLI_APPDATA_DIR="$TARGET_DIR/bw-data" bw login
+   umask 077 && BITWARDENCLI_APPDATA_DIR="$TARGET_DIR/bw-data" bw unlock --raw > "$TARGET_DIR/session"
    ```
 3. **Discover non-secret Organization & Collection IDs** (Option A only):
    ```bash
    (
      set -euo pipefail
-     APPDATA="$HOME/.config/Bitwarden CLI"
-     SESS="$HOME/.config/tamntlib-skills/_shared/agent-vault/session"
-     env BITWARDENCLI_APPDATA_DIR="$APPDATA" BW_SESSION="$(cat "$SESS")" sh -c '
+     TARGET_DIR="$HOME/.config/tamntlib-skills/<profile>/agent-vault/<target>"
+     env BITWARDENCLI_APPDATA_DIR="$TARGET_DIR/bw-data" BW_SESSION="$(cat "$TARGET_DIR/session")" sh -c '
        bw sync >/dev/null
        bw list organizations | jq "[.[] | {id, name}]"
        bw list collections | jq "[.[] | {id, organizationId, name}]"
      '
    )
    ```
-4. **Create `{config_dir}/config.json`** (`chmod 700` parent dirs, `chmod 600` file). Omit `ssh` (or set to `null`) if this profile only uses logins/secrets; set `organization_id` and `collection_id` to `null` for Option B:
+4. **Create `{config_dir}/config.json`** (`chmod 700` parent dirs, `chmod 600` file). `bw_appdata_dir` and `session_file` default to `{config_dir}/bw-data` and `{config_dir}/session` when omitted (explicit paths are also supported). Omit `ssh` (or set to `null`) if this target only uses logins/secrets; set `organization_id` and `collection_id` to `null` for Option B:
    ```json
    {
-     "bw_appdata_dir": "/home/<user>/.config/Bitwarden CLI",
-     "session_file": "/home/<user>/.config/tamntlib-skills/_shared/agent-vault/session",
+     "bw_appdata_dir": "~/.config/tamntlib-skills/<profile>/agent-vault/<target>/bw-data",
+     "session_file": "~/.config/tamntlib-skills/<profile>/agent-vault/<target>/session",
      "organization_id": "<org-uuid-or-null>",
      "collection_id": "<collection-uuid-or-null>",
      "ssh": {
@@ -104,7 +102,7 @@ Follow these steps when `{config_dir}/config.json` does not exist yet (never col
 5. **Configure SSH integration** (optional—only when using `ssh` workflows):
    - Add `Include ~/.ssh/config.d/*.conf` near the top of `~/.ssh/config`, and create `~/.ssh/config.d/` (`0700`) and `~/.ssh/pubkeys/<profile>/` (`0700`).
    - On Linux (`systemd --user` with linger enabled), run one persistent `ssh-agent` unit per profile (`ExecStart=/usr/bin/ssh-agent -D -a %t/ssh-agent-<profile>.sock`). On macOS, point `ssh.agent_sock` to the active user agent socket.
-   - *(Optional boot + periodic sync on Linux)* For unattended `ssh`/`git`, cron jobs, and two-way sync of keys added/deleted on other devices, add a `systemd --user` oneshot sync service (`After=ssh-agent-<profile>.service`, `Requires=ssh-agent-<profile>.service`, `Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"`) paired with a periodic timer (e.g., `OnUnitInactiveSec=5m`). The sync service should: (a) wait for `{ssh.agent_sock}`, (b) run `bw sync` and add missing in-scope Type 5 keys to RAM, (c) derive the SSH alias from `notes` (`alias=...`) or by stripping any leading `default--` from the item name, export `{ssh.pubkey_dir}/{alias}.pub`, and append a missing `Host <alias>` block to `{ssh.config_path}` when `notes` contains valid `host=` and `user=` tokens, and (d) prune removed keys from `ssh-agent` (`ssh-add -d`) **only** when `bw sync` succeeded (never prune while offline).
+   - *(Optional boot + periodic sync on Linux)* For unattended `ssh`/`git`, cron jobs, and two-way sync of keys added/deleted on other devices, add a `systemd --user` oneshot sync service (`After=ssh-agent-<profile>.service`, `Requires=ssh-agent-<profile>.service`, `Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"`) paired with a periodic timer (e.g., `OnUnitInactiveSec=5m`). The sync service should scan all `~/.config/tamntlib-skills/{profile}/agent-vault/*/config.json` files with an `ssh` block, group targets by `ssh.agent_sock`, and for each socket: (a) wait for `{ssh.agent_sock}`, (b) run `bw sync` per target and add missing in-scope Type 5 keys to RAM, (c) derive the SSH alias from `notes` (`alias=...`) or by stripping any leading `default--` from the item name, export `{ssh.pubkey_dir}/{alias}.pub`, and append a missing `Host <alias>` block to `{ssh.config_path}` when `notes` contains valid `host=` and `user=` tokens, and (d) prune removed keys from `ssh-agent` (`ssh-add -d`) **only** when every target sharing that socket synced cleanly (never prune while offline or partially synced).
    - *(Optional Git SSH commit signing)* Because `git commit -S` calls `ssh-keygen -Y sign` using `SSH_AUTH_SOCK` (ignoring `~/.ssh/config`'s `IdentityAgent`), point `user.signingkey` to `{ssh.pubkey_dir}/{alias}.pub` and configure `git config --global gpg.ssh.program ~/.local/bin/git-ssh-keygen-vault` with a small wrapper that derives `{profile}` from `*/.ssh/pubkeys/*/*.pub` and exports the matching profile `SSH_AUTH_SOCK` before `exec ssh-keygen "$@"`:
      ```bash
      cat > ~/.local/bin/git-ssh-keygen-vault <<'EOF'
@@ -115,7 +113,7 @@ Follow these steps when `{config_dir}/config.json` does not exist yet (never col
            prof=${a%/*}; prof=${prof##*/}
            sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent-${prof}.sock"
            if [ ! -S "$sock" ] && command -v jq >/dev/null 2>&1; then
-             cfg="$HOME/.config/tamntlib-skills/${prof}/agent-vault/config.json"
+             cfg="$HOME/.config/tamntlib-skills/${prof}/agent-vault/default/config.json"
              [ -f "$cfg" ] && sock=$(jq -r '.ssh.agent_sock // empty' "$cfg")
            fi
            [ -S "$sock" ] && export SSH_AUTH_SOCK="$sock"
@@ -164,19 +162,21 @@ Classify items by Bitwarden's native `type` (`1` = Login, `2` = Secure Note / Se
 
 ## Standard Command Patterns
 
-Set `PROFILE` from the resolved active profile before running any pattern. Never enable `set -x` inside these subshells. On Linux, `flock` serializes concurrent `bw` invocations automatically when installed.
+Set `PROFILE` from the resolved active profile (and `TARGET`, defaulting to `default`) before running any pattern. Never enable `set -x` inside these subshells. On Linux, `flock` serializes concurrent `bw` invocations automatically when installed.
 
 ### 1. Vault & Agent Health Check (`doctor`)
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
   SOCK=$(jq -r '.ssh.agent_sock // empty' "$CFG")
   run_bw() { if command -v flock >/dev/null 2>&1; then flock "$APPDATA/.bw.lock" "$@"; else "$@"; fi; }
   STATUS=$(run_bw env BITWARDENCLI_APPDATA_DIR="$APPDATA" BW_SESSION="$(cat "$SESS")" bw status)
@@ -185,8 +185,8 @@ Set `PROFILE` from the resolved active profile before running any pattern. Never
     rc=0; SSH_AUTH_SOCK="$SOCK" ssh-add -l >/dev/null 2>&1 || rc=$?
     case "$rc" in 0) AGENT_OK="ready";; 1) AGENT_OK="empty";; *) AGENT_OK="unreachable";; esac
   fi
-  printf '%s' "$STATUS" | jq --arg profile "$PROFILE" --arg org "$ORG_ID" --arg col "$COL_ID" --arg agent "$AGENT_OK" \
-    '{profile: $profile, status: .status, userEmail: .userEmail, lastSync: .lastSync,
+  printf '%s' "$STATUS" | jq --arg profile "$PROFILE" --arg target "$TARGET" --arg org "$ORG_ID" --arg col "$COL_ID" --arg agent "$AGENT_OK" \
+    '{profile: $profile, target: $target, status: .status, userEmail: .userEmail, lastSync: .lastSync,
       scope: (if $col != "" then "collection" else "vault" end),
       organization_id: (if $org != "" then $org else null end),
       collection_id: (if $col != "" then $col else null end),
@@ -199,13 +199,15 @@ Set `QUERY` (e.g., `github.com`, `app-core`, `default--`, or `""` for all items 
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
   run_bw() { if command -v flock >/dev/null 2>&1; then flock "$APPDATA/.bw.lock" "$@"; else "$@"; fi; }
   run_bw env BITWARDENCLI_APPDATA_DIR="$APPDATA" BW_SESSION="$(cat "$SESS")" \
     sh -c 'bw sync >/dev/null 2>&1 || true; bw list items ${1:+--collectionid "$1"} ${2:+--search "$2"}' _ "$COL_ID" "${QUERY:-}" \
@@ -226,13 +228,15 @@ Set `QUERY` (e.g., `github.com`, `app-core`, `default--`, or `""` for all items 
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
   run_bw() { if command -v flock >/dev/null 2>&1; then flock "$APPDATA/.bw.lock" "$@"; else "$@"; fi; }
   ITEM=$(run_bw env BITWARDENCLI_APPDATA_DIR="$APPDATA" BW_SESSION="$(cat "$SESS")" bw get item "$ITEM_ID")
   printf '%s' "$ITEM" | jq -e --arg org "$ORG_ID" --arg col "$COL_ID" \
@@ -252,7 +256,8 @@ Set `QUERY` (e.g., `github.com`, `app-core`, `default--`, or `""` for all items 
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET/config.json"
   SOCK=$(jq -r '.ssh.agent_sock // empty' "$CFG")
   [ -n "$SOCK" ] || { echo "ssh block not configured in $CFG" >&2; exit 1; }
   PUBDIR=$(jq -r '.ssh.pubkey_dir' "$CFG"); PUBDIR="${PUBDIR/#\~/$HOME}"
@@ -272,17 +277,19 @@ Set `QUERY` (e.g., `github.com`, `app-core`, `default--`, or `""` for all items 
 ```
 
 ### 5. Load SSH Key(s) into Profile `ssh-agent` (RAM-Only)
-Set `ITEM_ID` to load one specific SSH key, or leave `ITEM_ID=""` to preload **all** Type 5 SSH keys in the active profile's scope (also suitable for a Linux `systemd --user` boot-preload oneshot unit):
+Set `ITEM_ID` to load one specific SSH key, or leave `ITEM_ID=""` to preload **all** Type 5 SSH keys in the active target's scope (also suitable for a Linux `systemd --user` boot-preload oneshot unit):
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
   SOCK=$(jq -r '.ssh.agent_sock // empty' "$CFG")
   [ -n "$SOCK" ] || { echo "ssh block not configured in $CFG" >&2; exit 1; }
   TTL=$(jq -r '.ssh.default_ttl // empty' "$CFG")
@@ -318,13 +325,15 @@ Set `ITEM_NAME` following the naming convention (e.g., `app-core--staging`, `def
 (
   set -euo pipefail
   umask 077
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
   SOCK=$(jq -r '.ssh.agent_sock // empty' "$CFG")
   [ -n "$SOCK" ] || { echo "ssh block not configured in $CFG" >&2; exit 1; }
   TTL=$(jq -r '.ssh.default_ttl // empty' "$CFG")
@@ -393,13 +402,15 @@ Default password generation policy (unless the user or target service specifies 
 ```bash
 (
   set -euo pipefail
-  CFG="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/config.json"
+  TARGET="${TARGET:-default}"
+  CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
+  CFG="$CFG_DIR/config.json"
   ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
   COL_ID=$(jq -r '.collection_id // empty' "$CFG")
   [ -n "$ORG_ID" ] && [ -z "$COL_ID" ] && { echo "Invalid config: collection_id required with organization_id" >&2; exit 1; }
   [ -z "$ORG_ID" ] && [ -n "$COL_ID" ] && { echo "Invalid config: organization_id required with collection_id" >&2; exit 1; }
-  APPDATA=$(jq -r '.bw_appdata_dir' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
-  SESS=$(jq -r '.session_file' "$CFG"); SESS="${SESS/#\~/$HOME}"
+  APPDATA=$(jq -r --arg d "$CFG_DIR/bw-data" '.bw_appdata_dir // $d' "$CFG"); APPDATA="${APPDATA/#\~/$HOME}"
+  SESS=$(jq -r --arg s "$CFG_DIR/session" '.session_file // $s' "$CFG"); SESS="${SESS/#\~/$HOME}"
 
   run_bw() { if command -v flock >/dev/null 2>&1; then flock "$APPDATA/.bw.lock" "$@"; else "$@"; fi; }
   run_bw sh -c '

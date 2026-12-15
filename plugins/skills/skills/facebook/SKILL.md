@@ -31,15 +31,15 @@ Read-only unless explicitly authorized: credential possession never grants permi
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/account override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/facebook/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/facebook/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/facebook/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
 - **Variables (`.env`):** Required: `FB_COOKIES` (complete authorized cookie string from the request `Cookie` header—`document.cookie` omits `HttpOnly` cookies) and `FB_DTSG`. Optional: `FB_LSD` (provision only when required by the operation).
-- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/facebook` is absent.
+- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/facebook/{target}` is absent.
 - **Mode & isolation:** Internal web-session mode only (not public Graph API); never silently switch modes or broaden account access. Session acquisition is user-driven via an approved secure channel (never ask for cookies/tokens in chat). Isolate dependency installation from credentials (never pass secrets to package installers or build steps) and keep TLS verification enabled.
 
 ## Procedure

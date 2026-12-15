@@ -31,19 +31,19 @@ Operate Google Workspace services (Gmail, Calendar, Drive, Docs, Sheets, Slides,
 ## Prerequisites
 
 - `gws` CLI available on `PATH`; verify with `gws --version`. Reuse existing installations and request explicit approval before installing host packages.
-- Authorized Google OAuth2 credentials stored inside `{config_dir}` when a profile is active (or in `~/.config/tamntlib-skills/default/gws/` / system default `gws` config when no profile is active).
+- Authorized Google OAuth2 credentials stored inside `{config_dir}` when a profile is active (or in `~/.config/tamntlib-skills/default/gws/default/` / system default `gws` config when no profile is active).
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/workspace override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/gws/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/gws/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/gws/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
 - **Auth files inside `{config_dir}`:** `credentials.json` or `credentials.enc`, `client_secret.json`, and optional `.env` (`GOOGLE_WORKSPACE_PROJECT_ID`, `GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND`).
-- **Scoped invocation & fallback:** When `{config_dir}` is used, bind `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$CONFIG_DIR"` and `GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file` (unless overridden in scoped config), unsetting ambient `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_WORKSPACE_CLI_CLIENT_ID`, `GOOGLE_WORKSPACE_CLI_CLIENT_SECRET`, and `GOOGLE_WORKSPACE_CLI_PROJECT_ID` unless explicitly supplied for that exact call. When no profile is active and `default/gws` does not exist, fall back to host default `gws` config/env (`~/.config/gws`).
+- **Scoped invocation & fallback:** When `{config_dir}` is used, bind `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$CONFIG_DIR"` and `GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file` (unless overridden in scoped config), unsetting ambient `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_WORKSPACE_CLI_CLIENT_ID`, `GOOGLE_WORKSPACE_CLI_CLIENT_SECRET`, and `GOOGLE_WORKSPACE_CLI_PROJECT_ID` unless explicitly supplied for that exact call. When no profile is active, `{target}` is `default`, and `default/gws/default` does not exist, fall back to host default `gws` config/env (`~/.config/gws`).
   ```sh
   env -u GOOGLE_WORKSPACE_CLI_TOKEN -u GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE \
     -u GOOGLE_WORKSPACE_CLI_CLIENT_ID -u GOOGLE_WORKSPACE_CLI_CLIENT_SECRET \

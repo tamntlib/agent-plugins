@@ -34,15 +34,15 @@ Do not ask the user to repeat an unambiguous space/project/repo; ask only when m
 
 ## Profile & Environment
 
-- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/{skill}`.
-  - **Active profile present:** Use `{config_dir}` and fail closed if missing/invalid—never fall back to `default`, another profile, or host defaults.
-  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/{skill}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
+- **Config dir:** Resolve `{profile}` in order: explicit task profile -> `AGENT_PROFILE` -> active session/workspace profile context, then resolve `{target}` (`default` for the optional profile default, or `{name}` for a project/space override via explicit request -> repo `AGENTS.override.md` -> unique exact match in `{profile}/backlog/`) and use `{config_dir}` = `~/.config/tamntlib-skills/{profile}/backlog/{target}`.
+  - **Fail-closed target & profile isolation:** If an explicit or declared `{target}` override is missing or invalid, fail closed—never fall back to `default/`. When an active profile is present, use `{config_dir}` and fail closed if missing/invalid—never fall back to `default` profile, another profile, or host defaults.
+  - **No profile active (`default`):** Use `~/.config/tamntlib-skills/default/backlog/{target}` if present; otherwise apply the skill-specific fallback below (or fail closed if none).
 - **Secret handling:** Read `{config_dir}` files only inside the execution runtime (never via chat-returning file-read tools) and parse `.env` literally as `KEY=value` (do not shell-source). Pass credentials only via in-memory settings or a scoped child env—never in CLI args, logs, or chat output. Keep newly created config dirs at `0700` and credential files at `0600`.
 
 ### Skill-specific settings
 
-- **Variables (`.env`):** Resolve the target `https://<space>.backlog.com` space first and select only `BACKLOG_<UPPERCASE_SPACE>_API_KEY` (hyphens -> underscores in the variable name only, e.g., `example-alpha.backlog.com` -> `BACKLOG_EXAMPLE_ALPHA_API_KEY`; never another space's key). `scripts/backlog_api.py` supports `*.backlog.com` spaces only (`*.backlog.jp`, `*.backlogtool.com`, and custom hosts require a separately verified client).
-- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/backlog` is absent. Provisioning grants no `auth` or write authority.
+- **Variables (`.env`):** Resolve the target `https://<space>.backlog.com` space first (or use optional `BACKLOG_DEFAULT_SPACE` only when explicitly configured by the user and non-conflicting with request/repo context) and select only `BACKLOG_<UPPERCASE_SPACE>_API_KEY` (hyphens -> underscores in the variable name only, e.g., `example-alpha.backlog.com` -> `BACKLOG_EXAMPLE_ALPHA_API_KEY`; never another space's key). `scripts/backlog_api.py` supports `*.backlog.com` spaces only (`*.backlog.jp`, `*.backlogtool.com`, and custom hosts require a separately verified client).
+- **Precedence & fallback:** Explicit caller-supplied process env wins by presence (including empty strings; empty required = error); otherwise read `{config_dir}/.env`. No host-default fallback when `default/backlog/{target}` is absent. Provisioning grants no `auth` or write authority.
 
 ## CLI contract (`scripts/backlog_api.py`)
 
