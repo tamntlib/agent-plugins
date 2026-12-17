@@ -29,7 +29,7 @@ Discover, blindly inject, create, and manage profile-isolated credentials—logi
 Load only the backend guide needed for the active operation:
 
 - **Bitwarden** (SSH keys, interactive logins/TOTP, secure notes, Bitwarden-backed `.env`): [bitwarden.md](bitwarden.md)
-- **Infisical** (Machine Identity Universal Auth via REST API, project/env discovery, zero-value key diff, blind `.env` injection, authorized writes): [infisical.md](infisical.md)
+- **Infisical** (project-scoped or org Machine Identity Universal Auth, static Bearer token, REST API key-only diff, blind `.env` injection, authorized writes, plus optional CLI OAuth/SSO fallback): [infisical.md](infisical.md)
 
 ## When to Use
 
@@ -43,7 +43,7 @@ Load only the backend guide needed for the active operation:
 
 - `jq` available on `PATH` (`jq --version`).
 - **Bitwarden targets:** `bw` (Bitwarden CLI) on `PATH` (`bw --version`), plus OpenSSH (`ssh`, `ssh-add`, `ssh-keygen`) and a running `ssh-agent` socket when using SSH workflows.
-- **Infisical targets & literal `.env` injection:** `curl` and `python3` (stdlib only)—no `infisical` CLI host installation required.
+- **Infisical targets & literal `.env` injection:** `curl` and `python3` (stdlib only)—no `infisical` CLI host installation required for Machine Identity Universal Auth or pre-issued tokens (`INFISICAL_TOKEN`). Installing `infisical` CLI is only needed for the optional user OAuth/SSO fallback when you cannot create or obtain a Machine Identity/token.
 - Reuse existing installations and request explicit approval before installing host packages.
 
 ## Profile, Target & Backend Isolation
@@ -67,7 +67,7 @@ Load only the backend guide needed for the active operation:
 
 ### Minimal Target `config.json` Shapes
 
-Keep `config.json` strictly non-secret (`0700` dirs, `0600` files) and omit default keys (`bw_appdata_dir` defaults to `./bw-data`, `session_file` defaults to `./session`, standalone Infisical credentials default to `./infisical.env`, and Infisical auth defaults to Machine Identity Universal Auth):
+Keep `config.json` strictly non-secret (`0700` dirs, `0600` files) and omit default keys (`bw_appdata_dir` defaults to `./bw-data`, `session_file` defaults to `./session`, standalone Infisical credentials default to `./infisical.env`, and Infisical REST auth auto-detects Universal Auth vs `INFISICAL_TOKEN`):
 
 1. **Bitwarden-only target** (e.g., `personal/default`, `project-b`, `project-d`):
    ```json
@@ -99,16 +99,17 @@ Keep `config.json` strictly non-secret (`0700` dirs, `0600` files) and omit defa
    - `bw_auth_item` pulls Universal Auth `clientId` (`username`) and `clientSecret` (`password`) from that **same target's** Bitwarden scope (zero extra Infisical secret files on disk; omit `bw_auth_item` to read `./infisical.env` instead).
    - Omitting `env_default` on a hybrid target automatically fails closed (`explicit`) for `.env`. Set `"env_default": "infisical"` (or `"bitwarden"`) only when you intentionally want a default `.env` backend for projects without overrides.
 
-3. **Infisical-only target** (e.g., `personal/project-c`, `client-x/default`, `work/project-f--prod`):
+3. **Infisical-only target** (most common when you only have access to specific projects without Organization Settings—e.g., `work/project-a`, `personal/project-c`, `client-x/default`, `work/project-f--prod`):
    ```json
    {
      "infisical": {
-       "domain": "https://vault.example.com"
+       "domain": "https://vault.example.com",
+       "project_id": "<project-uuid>"
      }
    }
    ```
-   - Reads Universal Auth credentials from `./infisical.env` (`0600`) in the same directory.
-   - Optional pinning keys inside `infisical`: `project_id` (UUID), `default_env`, `env_map` (e.g., `{"production": "prod", "local": "dev"}`), `path` (default `"/"`), `paths` (monorepo file-to-path map, e.g., `{".env": "/", "apps/api/.env": "/api"}`).
+   - Reads either Universal Auth (`INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` + `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`) or a pre-issued Bearer token (`INFISICAL_TOKEN`) from `./infisical.env` (`0600`) in the same directory.
+   - `project_id` is optional when `.infisical.json` is present or when one credential spans multiple projects; optional keys inside `infisical`: `default_env`, `env_map` (e.g., `{"production": "prod", "local": "dev"}`), `path` (default `"/"`), `paths` (monorepo map, e.g., `{".env": "/", "apps/api/.env": "/api"}`).
 
 ## Opt-In `.env` Source Selection
 

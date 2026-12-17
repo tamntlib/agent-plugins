@@ -1,66 +1,84 @@
-# Agent Vault — Infisical Backend (REST API)
+# Agent Vault — Infisical Backend (REST API & CLI OAuth Fallback)
 
-Companion reference for [SKILL.md](SKILL.md). Uses **Machine Identity Universal Auth** and Infisical's **v4 REST API** directly with `curl`, `jq`, and `python3` stdlib—stateless, profile/target-isolated, zero host `infisical` CLI dependency, and zero global keyring state.
+Companion reference for [SKILL.md](SKILL.md). Designed for **least-privilege, project-scoped access**—works without Organization Admin rights. Uses Infisical's **v4 REST API** directly with `curl`, `jq`, and `python3` stdlib (stateless, profile/target-isolated, zero global keyring state), with an optional `infisical` CLI fallback when only user OAuth/SSO login is available.
 
-## First-Time Setup
+## Choosing an Auth Method (No Org Admin Required)
 
-Never use an interactive human `infisical login` for agent automation (it exposes full human org permissions and writes shared global state under `~/.infisical/`). Instead, use a least-privilege **Machine Identity (Universal Auth)**:
+Pick the highest option your Infisical role allows:
 
-1. **Create a Machine Identity on your Infisical instance** (Organization Settings -> Machine Identities -> Create Identity):
-   - Enable **Universal Auth**, configure a short access-token TTL (e.g., `900`–`3600` seconds) and optional IP allowlist, and generate a `Client ID` + `Client Secret`.
-   - Grant least-privilege project & environment permissions in Infisical (e.g., `dev` read/write or read-only; `staging`/`prod` read-only or separate read-only Machine Identity).
-2. **Choose the matching target config shape** under `~/.config/tamntlib-skills/{profile}/agent-vault/{target}/` (`0700` dir, `0600` files):
-   - **Option A — Hybrid target (Bitwarden + Infisical in the same target, e.g., `work/default/` — zero extra secret files on disk):**
-     1. Save the Machine Identity in that target's Bitwarden scope as a Login item (`type=1`, e.g., `default--infisical`, `username` = `clientId`, `password` = `clientSecret`, `uri` = `https://vault.example.com`).
-     2. Add the `infisical` block to `{config_dir}/config.json`:
-        ```json
-        {
-          "organization_id": "<org-uuid-or-null>",
-          "collection_id": "<collection-uuid-or-null>",
-          "ssh": { "...optional..." },
-          "infisical": {
-            "domain": "https://vault.example.com",
-            "bw_auth_item": "default--infisical"
-          }
-        }
-        ```
-        *(Omit `env_default` to stay fail-closed `explicit`; add `"env_default": "infisical"` only if you want projects without overrides to default to Infisical.)*
-   - **Option B — Standalone Infisical target (e.g., `personal/project-c/`, `client-x/default/`, or `work/project-f--prod/`):**
-     1. Create `{config_dir}/config.json` (`0600`, non-secret):
-        ```json
-        {
-          "infisical": {
-            "domain": "https://vault.example.com"
-          }
-        }
-        ```
-        *(Optional pinning keys inside `infisical`: `project_id`, `default_env`, `env_map`, `path`, `paths`.)*
-     2. Create `{config_dir}/infisical.env` privately outside chat (`umask 077`, `0600`):
-        ```bash
-        INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=<client-id>
-        INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=<client-secret>
-        ```
-3. **Verify setup** by running Snippet 1 (`doctor`).
+1. **Project-scoped Machine Identity — Universal Auth (recommended when you can manage a project's Access Control):**
+   - Inside each project: **Project -> Access Control -> Machine Identities** -> create a project-scoped Machine Identity with a least-privilege role (e.g., `Viewer` or a custom role scoped to `dev`/`staging`), enable **Universal Auth** with a short access-token TTL (e.g., `900`–`3600` seconds), and record `Client ID` + `Client Secret`.
+   - Store each project under its own target `{profile}/agent-vault/<project>/` (`config.json` + `./infisical.env` `0600`), or split `<project>--<env>/` when `dev` and `prod` use different identities.
+   - *(If you also have **Organization Settings** access and want one identity across a chosen subset of projects: create an Org Machine Identity with Org Role **`No Access`**, add it only to those specific projects via each project's **Access Control -> Machine Identities -> Add Identity**, and store it once under `{profile}/agent-vault/default/`.)*
+2. **Pre-issued Bearer Token — Machine Identity Token Auth or Project Service Token (when an admin gives you a token):**
+   - Works identically over the REST API below without requiring Universal Auth login exchange. Store `INFISICAL_TOKEN=<token>` in `{config_dir}/infisical.env` (`0600`) (or in `bw_auth_item`'s `password` field with empty `username`).
+3. **User OAuth / SSO / Email Login via `infisical` CLI (fallback when you only have regular member/viewer access to a few projects and cannot create identities or tokens):**
+   - Infisical does **not** expose a CLI-free OAuth Device Flow (`--device --no-browser`) over plain `curl` (email/password uses SRP v3, and OAuth/SSO uses a localhost browser callback handled by `infisical` CLI).
+   - See **User OAuth / SSO Fallback (`infisical` CLI)** at the bottom of this file. Note that user login inherits your full personal permissions across your accessible projects—keep the explicit write gate strict.
+
+## First-Time Setup (REST API — Options 1 & 2)
+
+Choose the matching target config shape under `~/.config/tamntlib-skills/{profile}/agent-vault/{target}/` (`0700` dir, `0600` files):
+
+- **Standalone Infisical target (typical for project-scoped access, e.g., `work/project-a/`, `personal/project-c/`, `work/project-f--prod/`):**
+  1. Create `{config_dir}/config.json` (`0600`, non-secret):
+     ```json
+     {
+       "infisical": {
+         "domain": "https://vault.example.com",
+         "project_id": "<project-uuid>"
+       }
+     }
+     ```
+     *(Omit `project_id` if `.infisical.json` exists or one credential covers multiple projects; optional keys inside `infisical`: `default_env`, `env_map`, `path`, `paths`.)*
+  2. Create `{config_dir}/infisical.env` privately outside chat (`umask 077`, `0600`) using **either** Universal Auth **or** a pre-issued Bearer token:
+     ```bash
+     # Option 1 — Machine Identity Universal Auth:
+     INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=<client-id>
+     INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=<client-secret>
+
+     # Option 2 — Pre-issued Bearer token (Token Auth / Service Token):
+     # INFISICAL_TOKEN=<bearer-token>
+     ```
+- **Hybrid target (Bitwarden + Infisical in the same target, e.g., `work/default/` — zero extra secret files on disk):**
+  1. Save the credential in that target's Bitwarden scope as a Login item (`type=1`, e.g., `default--infisical` or `<project>--infisical`):
+     - *Universal Auth:* `username` = `clientId`, `password` = `clientSecret`, `uri` = `https://vault.example.com`.
+     - *Pre-issued Bearer token:* `username` = empty, `password` = `<bearer-token>`, `uri` = `https://vault.example.com`.
+  2. Add the `infisical` block to `{config_dir}/config.json`:
+     ```json
+     {
+       "organization_id": "<org-uuid-or-null>",
+       "collection_id": "<collection-uuid-or-null>",
+       "ssh": { "...optional..." },
+       "infisical": {
+         "domain": "https://vault.example.com",
+         "bw_auth_item": "default--infisical"
+       }
+     }
+     ```
+     *(Omit `env_default` to stay fail-closed `explicit`; add `"env_default": "infisical"` only if you want projects without overrides to default to Infisical.)*
+- **Verify setup** by running Snippet 1 (`doctor`).
 
 ## Domain, Project & Environment Resolution
 
 - **`domain`:** Base instance origin **without** trailing `/` or `/api` (e.g., `https://vault.example.com`). Fail closed if missing or malformed.
-- **`project_id` (UUID):** Never guess from directory names. Resolve in order: explicit task `PROJECT_ID` -> repo `.infisical.json` (`workspaceId`) -> repo `AGENTS.override.md` -> `config.json` (`infisical.project_id`) -> verified unique match from `GET /api/v1/projects` (Snippet 1). Fail closed on conflict or ambiguity.
+- **`project_id` (UUID):** Never guess from directory names. Resolve in order: explicit task `PROJECT_ID` -> repo `.infisical.json` (`workspaceId`) -> repo `AGENTS.override.md` -> `config.json` (`infisical.project_id`) -> verified unique match from `GET /api/v1/projects` (Snippet 1, when permitted). Fail closed on conflict or ambiguity.
 - **`environment` (slug, e.g., `dev`, `staging`, `prod`):** Resolve in order: explicit task `ENV_SLUG` (mapped through `infisical.env_map` if present) -> repo `AGENTS.override.md` -> repo `.infisical.json` (`defaultEnvironment`) -> `config.json` (`infisical.default_env`). If unresolved, stop and ask—never guess `prod` vs `staging`.
 - **`secret_path`:** Defaults to `/` unless overridden by task, `AGENTS.override.md`, or `config.json` (`infisical.path` / `infisical.paths`).
 
 ## Shared Auth Subshell Pattern
 
-Every snippet below exchanges Universal Auth credentials for a short-lived in-memory `INF_TOKEN` without placing secrets or bearer tokens in process `argv` (`ps` / `/proc/*/cmdline`):
-- Credentials are passed to `jq` via `env.INF_CID` / `env.INF_CSEC` and sent to `curl --data-binary @-` over stdin.
+Every snippet below keeps secrets and bearer tokens out of process `argv` (`ps` / `/proc/*/cmdline`):
+- Universal Auth sends `{clientId, clientSecret}` via `env.INF_CID`/`env.INF_CSEC` -> `jq` -> `curl --data-binary @-`.
+- Pre-issued `INFISICAL_TOKEN` skips the login POST and binds `INF_TOKEN` directly in subshell RAM.
 - `INF_TOKEN` is supplied to `curl` via `--config <(printf 'header = "Authorization: Bearer %s"\n' "$INF_TOKEN")` (process substitution FD—never on the `curl` command line or on disk).
 
 ## Standard Command Patterns
 
-Set `PROFILE` from the resolved active profile (and `TARGET`, defaulting to `default`) before running any pattern. Never enable `set -x` or `curl -v` inside these subshells.
+Set `PROFILE` from the resolved active profile (and `TARGET`, defaulting to `default` or `<project>[--<env>]`) before running any pattern. Never enable `set -x` or `curl -v` inside these subshells.
 
 ### 1. Health Check & Accessible Projects (`doctor`)
-Authenticates via Universal Auth and reports non-secret connection status plus accessible projects (if the Machine Identity has project-listing permission).
+Authenticates via Universal Auth or direct `INFISICAL_TOKEN` and reports non-secret status, configured `project_id`, and accessible projects (or `"project_id_required"` for strictly project-scoped identities that cannot list org projects).
 ```bash
 (
   set -euo pipefail
@@ -69,8 +87,10 @@ Authenticates via Universal Auth and reports non-secret connection status plus a
   CFG="$CFG_DIR/config.json"
   DOMAIN=$(jq -r '.infisical.domain // empty' "$CFG"); DOMAIN="${DOMAIN%/}"; DOMAIN="${DOMAIN%/api}"
   [ -n "$DOMAIN" ] || { echo "infisical.domain not configured in $CFG" >&2; exit 1; }
+  CFG_PROJ_ID=$(jq -r '.infisical.project_id // empty' "$CFG")
   BW_AUTH_ITEM=$(jq -r '.infisical.bw_auth_item // empty' "$CFG")
 
+  INF_CID=""; INF_CSEC=""; INF_TOKEN=""
   if [ -n "$BW_AUTH_ITEM" ]; then
     AUTH_SRC="bitwarden:$BW_AUTH_ITEM"
     ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
@@ -89,6 +109,9 @@ Authenticates via Universal Auth and reports non-secret connection status plus a
     INF_CID=$(printf '%s' "$MATCHES" | jq -r '.[0].login.username // empty')
     INF_CSEC=$(printf '%s' "$MATCHES" | jq -r '.[0].login.password // empty')
     unset MATCHES
+    if [ -z "$INF_CID" ] && [ -n "$INF_CSEC" ]; then
+      INF_TOKEN="$INF_CSEC"; INF_CSEC=""
+    fi
   else
     CRED_FILE=$(jq -r --arg f "$CFG_DIR/infisical.env" '.infisical.credentials_file // $f' "$CFG"); CRED_FILE="${CRED_FILE/#\~/$HOME}"
     AUTH_SRC="file:$CRED_FILE"
@@ -104,25 +127,40 @@ for raw in pathlib.Path(sys.argv[1]).read_text().splitlines():
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "\x27"): v = v[1:-1]
     vals[k] = v
+tok = vals.get("INFISICAL_TOKEN", "")
 cid = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
 csec = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
-if not cid or not csec: raise SystemExit("Missing INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET")
-print(cid)
-print(csec)
+if tok:
+    print("token"); print(tok); print("")
+elif cid and csec:
+    print("universal-auth"); print(cid); print(csec)
+else:
+    raise SystemExit("Set INFISICAL_TOKEN or INFISICAL_UNIVERSAL_AUTH_CLIENT_ID + CLIENT_SECRET")
 ' "$CRED_FILE")
-    INF_CID=$(printf '%s\n' "$CREDS" | sed -n '1p')
-    INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    MODE=$(printf '%s\n' "$CREDS" | sed -n '1p')
+    if [ "$MODE" = "token" ]; then
+      INF_TOKEN=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    else
+      INF_CID=$(printf '%s\n' "$CREDS" | sed -n '2p')
+      INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '3p')
+    fi
     unset CREDS
   fi
-  [ -n "$INF_CID" ] && [ -n "$INF_CSEC" ] || { echo "Empty Infisical Universal Auth credentials" >&2; exit 1; }
 
-  AUTH_RESP=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
-    | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @-)
-  unset INF_CID INF_CSEC
-  INF_TOKEN=$(printf '%s' "$AUTH_RESP" | jq -r '.accessToken // empty')
-  EXPIRES_IN=$(printf '%s' "$AUTH_RESP" | jq -r '.expiresIn // 0')
-  unset AUTH_RESP
-  [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed: missing accessToken" >&2; exit 1; }
+  EXPIRES_IN="null"
+  if [ -n "$INF_TOKEN" ]; then
+    AUTH_MODE="token"
+  else
+    AUTH_MODE="universal-auth"
+    [ -n "$INF_CID" ] && [ -n "$INF_CSEC" ] || { echo "Empty Infisical credentials" >&2; exit 1; }
+    AUTH_RESP=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
+      | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @-)
+    unset INF_CID INF_CSEC
+    INF_TOKEN=$(printf '%s' "$AUTH_RESP" | jq -r '.accessToken // empty')
+    EXPIRES_IN=$(printf '%s' "$AUTH_RESP" | jq -r '.expiresIn // 0')
+    unset AUTH_RESP
+    [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed: missing accessToken" >&2; exit 1; }
+  fi
 
   PROJECTS=$(curl -fsS --config <(printf 'header = "Authorization: Bearer %s"\n' "$INF_TOKEN") \
     "$DOMAIN/api/v1/projects?includeRoles=false" 2>/dev/null \
@@ -131,25 +169,35 @@ print(csec)
   unset INF_TOKEN
 
   jq -n --arg profile "$PROFILE" --arg target "$TARGET" --arg domain "$DOMAIN" \
-    --arg auth_src "$AUTH_SRC" --argjson exp "$EXPIRES_IN" --argjson projects "$PROJECTS" \
-    '{profile: $profile, target: $target, domain: $domain, auth_source: $auth_src,
-      token_ok: true, expires_in_sec: $exp, projects: $projects}'
+    --arg auth_src "$AUTH_SRC" --arg auth_mode "$AUTH_MODE" --arg cfg_proj "$CFG_PROJ_ID" \
+    --argjson exp "$EXPIRES_IN" --argjson projects "$PROJECTS" \
+    '{profile: $profile, target: $target, domain: $domain, auth_source: $auth_src, auth_mode: $auth_mode,
+      token_ok: true, expires_in_sec: $exp,
+      configured_project_id: (if $cfg_proj != "" then $cfg_proj else null end),
+      projects: $projects}'
 )
 ```
 
 ### 2. Discover Secret Keys Only & Diff Against `.env.example` (Zero-Leak)
-Set `PROJECT_ID`, `ENV_SLUG` (e.g., `dev`), optional `SECRET_PATH` (default `/`), and optional `EXAMPLE_FILE` (e.g., `.env.example`). Uses `viewSecretValue=false` **and** strips values in Python as a defense-in-depth belt.
+Set `ENV_SLUG` (or rely on `infisical.default_env`), optional `PROJECT_ID` (defaults to `infisical.project_id` in `config.json` or `.infisical.json` `workspaceId`), optional `SECRET_PATH` (default `/`), and optional `EXAMPLE_FILE` (e.g., `.env.example`). Uses `viewSecretValue=false` **and** strips values in Python as defense in depth.
 ```bash
 (
   set -euo pipefail
   TARGET="${TARGET:-default}"
-  SECRET_PATH="${SECRET_PATH:-/}"
   CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
   CFG="$CFG_DIR/config.json"
   DOMAIN=$(jq -r '.infisical.domain // empty' "$CFG"); DOMAIN="${DOMAIN%/}"; DOMAIN="${DOMAIN%/api}"
   [ -n "$DOMAIN" ] || { echo "infisical.domain not configured in $CFG" >&2; exit 1; }
+  PROJECT_ID="${PROJECT_ID:-$(jq -r '.infisical.project_id // empty' "$CFG")}"
+  [ -n "$PROJECT_ID" ] || [ ! -f .infisical.json ] || PROJECT_ID=$(jq -r '.workspaceId // empty' .infisical.json)
+  [ -n "$PROJECT_ID" ] || { echo "PROJECT_ID required (env, .infisical.json, or config.json)" >&2; exit 1; }
+  ENV_SLUG="${ENV_SLUG:-$(jq -r '.infisical.default_env // empty' "$CFG")}"
+  [ -n "$ENV_SLUG" ] || [ ! -f .infisical.json ] || ENV_SLUG=$(jq -r '.defaultEnvironment // empty' .infisical.json)
+  [ -n "$ENV_SLUG" ] || { echo "ENV_SLUG required" >&2; exit 1; }
+  SECRET_PATH="${SECRET_PATH:-$(jq -r '.infisical.path // "/"' "$CFG")}"
   BW_AUTH_ITEM=$(jq -r '.infisical.bw_auth_item // empty' "$CFG")
 
+  INF_CID=""; INF_CSEC=""; INF_TOKEN=""
   if [ -n "$BW_AUTH_ITEM" ]; then
     ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
     COL_ID=$(jq -r '.collection_id // empty' "$CFG")
@@ -166,6 +214,7 @@ Set `PROJECT_ID`, `ENV_SLUG` (e.g., `dev`), optional `SECRET_PATH` (default `/`)
     INF_CID=$(printf '%s' "$MATCHES" | jq -r '.[0].login.username // empty')
     INF_CSEC=$(printf '%s' "$MATCHES" | jq -r '.[0].login.password // empty')
     unset MATCHES
+    if [ -z "$INF_CID" ] && [ -n "$INF_CSEC" ]; then INF_TOKEN="$INF_CSEC"; INF_CSEC=""; fi
   else
     CRED_FILE=$(jq -r --arg f "$CFG_DIR/infisical.env" '.infisical.credentials_file // $f' "$CFG"); CRED_FILE="${CRED_FILE/#\~/$HOME}"
     [ -f "$CRED_FILE" ] || { echo "Infisical credentials file not found: $CRED_FILE" >&2; exit 1; }
@@ -180,22 +229,29 @@ for raw in pathlib.Path(sys.argv[1]).read_text().splitlines():
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "\x27"): v = v[1:-1]
     vals[k] = v
+tok = vals.get("INFISICAL_TOKEN", "")
 cid = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
 csec = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
-if not cid or not csec: raise SystemExit("Missing INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET")
-print(cid)
-print(csec)
+if tok: print("token"); print(tok); print("")
+elif cid and csec: print("universal-auth"); print(cid); print(csec)
+else: raise SystemExit("Missing Infisical credentials")
 ' "$CRED_FILE")
-    INF_CID=$(printf '%s\n' "$CREDS" | sed -n '1p')
-    INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    if [ "$(printf '%s\n' "$CREDS" | sed -n '1p')" = "token" ]; then
+      INF_TOKEN=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    else
+      INF_CID=$(printf '%s\n' "$CREDS" | sed -n '2p')
+      INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '3p')
+    fi
     unset CREDS
   fi
 
-  INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
-    | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
-    | jq -r '.accessToken // empty')
-  unset INF_CID INF_CSEC
-  [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  if [ -z "$INF_TOKEN" ]; then
+    INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
+      | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
+      | jq -r '.accessToken // empty')
+    unset INF_CID INF_CSEC
+    [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  fi
 
   curl -fsS -G --config <(printf 'header = "Authorization: Bearer %s"\n' "$INF_TOKEN") \
     --data-urlencode "projectId=$PROJECT_ID" \
@@ -240,21 +296,27 @@ print(json.dumps(res, indent=2))
 ### 3. Blind `.env` Injection from Infisical (RAM Subshell or Ephemeral `/dev/shm`)
 Fetches secrets with `expandSecretReferences=true&includeImports=true`, merges `imports` first and direct `secrets` second (direct secrets win), and injects blindly without leaving plaintext `.env` in the repo.
 
-Set `PROJECT_ID`, `ENV_SLUG`, optional `SECRET_PATH` (default `/`), and `INJECT_MODE` (`exec` for Mode A child-process env, or `shm` for Mode B ephemeral `/dev/shm/.env`).
-
+Set `ENV_SLUG` (or `default_env`), optional `PROJECT_ID`, optional `SECRET_PATH` (default `/`), and `INJECT_MODE` (`exec` for Mode A child-process env, or `shm` for Mode B ephemeral `/dev/shm/.env`).
 ```bash
 (
   set -euo pipefail
   umask 077
   TARGET="${TARGET:-default}"
-  SECRET_PATH="${SECRET_PATH:-/}"
   INJECT_MODE="${INJECT_MODE:-exec}"
   CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
   CFG="$CFG_DIR/config.json"
   DOMAIN=$(jq -r '.infisical.domain // empty' "$CFG"); DOMAIN="${DOMAIN%/}"; DOMAIN="${DOMAIN%/api}"
   [ -n "$DOMAIN" ] || { echo "infisical.domain not configured in $CFG" >&2; exit 1; }
+  PROJECT_ID="${PROJECT_ID:-$(jq -r '.infisical.project_id // empty' "$CFG")}"
+  [ -n "$PROJECT_ID" ] || [ ! -f .infisical.json ] || PROJECT_ID=$(jq -r '.workspaceId // empty' .infisical.json)
+  [ -n "$PROJECT_ID" ] || { echo "PROJECT_ID required (env, .infisical.json, or config.json)" >&2; exit 1; }
+  ENV_SLUG="${ENV_SLUG:-$(jq -r '.infisical.default_env // empty' "$CFG")}"
+  [ -n "$ENV_SLUG" ] || [ ! -f .infisical.json ] || ENV_SLUG=$(jq -r '.defaultEnvironment // empty' .infisical.json)
+  [ -n "$ENV_SLUG" ] || { echo "ENV_SLUG required" >&2; exit 1; }
+  SECRET_PATH="${SECRET_PATH:-$(jq -r '.infisical.path // "/"' "$CFG")}"
   BW_AUTH_ITEM=$(jq -r '.infisical.bw_auth_item // empty' "$CFG")
 
+  INF_CID=""; INF_CSEC=""; INF_TOKEN=""
   if [ -n "$BW_AUTH_ITEM" ]; then
     ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
     COL_ID=$(jq -r '.collection_id // empty' "$CFG")
@@ -271,6 +333,7 @@ Set `PROJECT_ID`, `ENV_SLUG`, optional `SECRET_PATH` (default `/`), and `INJECT_
     INF_CID=$(printf '%s' "$MATCHES" | jq -r '.[0].login.username // empty')
     INF_CSEC=$(printf '%s' "$MATCHES" | jq -r '.[0].login.password // empty')
     unset MATCHES
+    if [ -z "$INF_CID" ] && [ -n "$INF_CSEC" ]; then INF_TOKEN="$INF_CSEC"; INF_CSEC=""; fi
   else
     CRED_FILE=$(jq -r --arg f "$CFG_DIR/infisical.env" '.infisical.credentials_file // $f' "$CFG"); CRED_FILE="${CRED_FILE/#\~/$HOME}"
     [ -f "$CRED_FILE" ] || { echo "Infisical credentials file not found: $CRED_FILE" >&2; exit 1; }
@@ -285,22 +348,29 @@ for raw in pathlib.Path(sys.argv[1]).read_text().splitlines():
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "\x27"): v = v[1:-1]
     vals[k] = v
+tok = vals.get("INFISICAL_TOKEN", "")
 cid = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
 csec = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
-if not cid or not csec: raise SystemExit("Missing INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET")
-print(cid)
-print(csec)
+if tok: print("token"); print(tok); print("")
+elif cid and csec: print("universal-auth"); print(cid); print(csec)
+else: raise SystemExit("Missing Infisical credentials")
 ' "$CRED_FILE")
-    INF_CID=$(printf '%s\n' "$CREDS" | sed -n '1p')
-    INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    if [ "$(printf '%s\n' "$CREDS" | sed -n '1p')" = "token" ]; then
+      INF_TOKEN=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    else
+      INF_CID=$(printf '%s\n' "$CREDS" | sed -n '2p')
+      INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '3p')
+    fi
     unset CREDS
   fi
 
-  INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
-    | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
-    | jq -r '.accessToken // empty')
-  unset INF_CID INF_CSEC
-  [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  if [ -z "$INF_TOKEN" ]; then
+    INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
+      | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
+      | jq -r '.accessToken // empty')
+    unset INF_CID INF_CSEC
+    [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  fi
 
   PAYLOAD=$(curl -fsS -G --config <(printf 'header = "Authorization: Bearer %s"\n' "$INF_TOKEN") \
     --data-urlencode "projectId=$PROJECT_ID" \
@@ -359,22 +429,29 @@ pathlib.Path(sys.argv[1]).write_text("\n".join(lines) + "\n")
 ### 4. Batch Create or Update Secrets from Local `.env` (Approval Required)
 Before running: inspect key names only (never values), compare against existing keys via Snippet 2, and get explicit human approval naming `{profile}`, `{target}`, `domain`, `PROJECT_ID`, `ENV_SLUG`, `SECRET_PATH`, and exact keys to create or update.
 
-Set `SOURCE_ENV`, `PROJECT_ID`, `ENV_SLUG`, optional `SECRET_PATH` (default `/`), and `OP` (`create` -> `POST /api/v4/secrets/batch`, or `update` -> `PATCH /api/v4/secrets/batch`). Never overwrites silently when `OP=create`.
+Set `SOURCE_ENV`, `ENV_SLUG`, optional `PROJECT_ID`, optional `SECRET_PATH` (default `/`), and `OP` (`create` -> `POST /api/v4/secrets/batch`, or `update` -> `PATCH /api/v4/secrets/batch`). Parses and validates the entire dotenv file before sending any HTTP mutation.
 ```bash
 (
   set -euo pipefail
   TARGET="${TARGET:-default}"
-  SECRET_PATH="${SECRET_PATH:-/}"
   OP="${OP:-create}"
   CFG_DIR="$HOME/.config/tamntlib-skills/$PROFILE/agent-vault/$TARGET"
   CFG="$CFG_DIR/config.json"
   DOMAIN=$(jq -r '.infisical.domain // empty' "$CFG"); DOMAIN="${DOMAIN%/}"; DOMAIN="${DOMAIN%/api}"
   [ -n "$DOMAIN" ] || { echo "infisical.domain not configured in $CFG" >&2; exit 1; }
+  PROJECT_ID="${PROJECT_ID:-$(jq -r '.infisical.project_id // empty' "$CFG")}"
+  [ -n "$PROJECT_ID" ] || [ ! -f .infisical.json ] || PROJECT_ID=$(jq -r '.workspaceId // empty' .infisical.json)
+  [ -n "$PROJECT_ID" ] || { echo "PROJECT_ID required (env, .infisical.json, or config.json)" >&2; exit 1; }
+  ENV_SLUG="${ENV_SLUG:-$(jq -r '.infisical.default_env // empty' "$CFG")}"
+  [ -n "$ENV_SLUG" ] || [ ! -f .infisical.json ] || ENV_SLUG=$(jq -r '.defaultEnvironment // empty' .infisical.json)
+  [ -n "$ENV_SLUG" ] || { echo "ENV_SLUG required" >&2; exit 1; }
+  SECRET_PATH="${SECRET_PATH:-$(jq -r '.infisical.path // "/"' "$CFG")}"
   [ -f "$SOURCE_ENV" ] || { echo "Source dotenv file not found: $SOURCE_ENV" >&2; exit 1; }
   METHOD="POST"; [ "$OP" = "update" ] && METHOD="PATCH"
   [ "$OP" = "create" ] || [ "$OP" = "update" ] || { echo "OP must be create or update" >&2; exit 1; }
   BW_AUTH_ITEM=$(jq -r '.infisical.bw_auth_item // empty' "$CFG")
 
+  INF_CID=""; INF_CSEC=""; INF_TOKEN=""
   if [ -n "$BW_AUTH_ITEM" ]; then
     ORG_ID=$(jq -r '.organization_id // empty' "$CFG")
     COL_ID=$(jq -r '.collection_id // empty' "$CFG")
@@ -391,6 +468,7 @@ Set `SOURCE_ENV`, `PROJECT_ID`, `ENV_SLUG`, optional `SECRET_PATH` (default `/`)
     INF_CID=$(printf '%s' "$MATCHES" | jq -r '.[0].login.username // empty')
     INF_CSEC=$(printf '%s' "$MATCHES" | jq -r '.[0].login.password // empty')
     unset MATCHES
+    if [ -z "$INF_CID" ] && [ -n "$INF_CSEC" ]; then INF_TOKEN="$INF_CSEC"; INF_CSEC=""; fi
   else
     CRED_FILE=$(jq -r --arg f "$CFG_DIR/infisical.env" '.infisical.credentials_file // $f' "$CFG"); CRED_FILE="${CRED_FILE/#\~/$HOME}"
     [ -f "$CRED_FILE" ] || { echo "Infisical credentials file not found: $CRED_FILE" >&2; exit 1; }
@@ -405,22 +483,29 @@ for raw in pathlib.Path(sys.argv[1]).read_text().splitlines():
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "\x27"): v = v[1:-1]
     vals[k] = v
+tok = vals.get("INFISICAL_TOKEN", "")
 cid = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
 csec = vals.get("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
-if not cid or not csec: raise SystemExit("Missing INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET")
-print(cid)
-print(csec)
+if tok: print("token"); print(tok); print("")
+elif cid and csec: print("universal-auth"); print(cid); print(csec)
+else: raise SystemExit("Missing Infisical credentials")
 ' "$CRED_FILE")
-    INF_CID=$(printf '%s\n' "$CREDS" | sed -n '1p')
-    INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    if [ "$(printf '%s\n' "$CREDS" | sed -n '1p')" = "token" ]; then
+      INF_TOKEN=$(printf '%s\n' "$CREDS" | sed -n '2p')
+    else
+      INF_CID=$(printf '%s\n' "$CREDS" | sed -n '2p')
+      INF_CSEC=$(printf '%s\n' "$CREDS" | sed -n '3p')
+    fi
     unset CREDS
   fi
 
-  INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
-    | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
-    | jq -r '.accessToken // empty')
-  unset INF_CID INF_CSEC
-  [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  if [ -z "$INF_TOKEN" ]; then
+    INF_TOKEN=$(INF_CID="$INF_CID" INF_CSEC="$INF_CSEC" jq -cn '{clientId: env.INF_CID, clientSecret: env.INF_CSEC}' \
+      | curl -fsS -X POST "$DOMAIN/api/v1/auth/universal-auth/login" -H 'Content-Type: application/json' --data-binary @- \
+      | jq -r '.accessToken // empty')
+    unset INF_CID INF_CSEC
+    [ -n "$INF_TOKEN" ] || { echo "Infisical auth failed" >&2; exit 1; }
+  fi
 
   BODY=$(python3 -c '
 import json, pathlib, re, sys
@@ -453,10 +538,22 @@ print(json.dumps({"projectId": sys.argv[2], "environment": sys.argv[3], "secretP
 )
 ```
 
+## User OAuth / SSO Fallback (`infisical` CLI)
+
+Use this **only** when your Infisical account has regular member/viewer access to a few projects and you cannot obtain a Project-scoped Machine Identity or pre-issued token. Obtain explicit user approval before installing `infisical` CLI on the host.
+
+- **How Infisical OAuth/SSO login works:** `infisical login --domain "$DOMAIN"` starts a **localhost browser callback** (there is no device-code `--device --no-browser` mode).
+  - *Desktop (macOS/Linux GUI):* run `infisical login --domain "$DOMAIN"` directly in a private terminal.
+  - *Headless Linux over SSH:* either use `infisical login --domain "$DOMAIN" -i` (interactive terminal email/password prompt when password login is enabled), or forward the CLI callback port over SSH (`ssh -L <port>:localhost:<port> ...`) to complete OAuth/SSO in your local browser.
+- **Profile & headless isolation:**
+  - Isolate CLI state inside `{config_dir}` using `XDG_CONFIG_HOME="$CFG_DIR"` and `INFISICAL_PROFILE="${PROFILE}--${TARGET}"`; on headless Linux without a desktop keyring, run `infisical vault set file` first.
+  - Never print raw secret values (`infisical export` or `infisical secrets` directly to stdout)—pipe key-only discovery through `jq -r '.[].secretKey'` and run workloads via `infisical run --domain "$DOMAIN" --projectId "$PROJECT_ID" --env "$ENV_SLUG" --path "$SECRET_PATH" -- <cmd>` (or render into `/dev/shm` `0600` + `trap EXIT` when a `compose.yaml` requires `--env-file`).
+- **Security boundary:** User OAuth/SSO inherits your full human account permissions across every project you belong to—always verify `projectId`/`env` before reading and require explicit approval before any mutation.
+
 ## Pitfalls
 
 - **`/api` suffix in `domain`:** Always store the base origin (`https://vault.example.com`) without `/api`; snippets append `/api/v1/...` and `/api/v4/...`.
 - **Legacy self-hosted Infisical servers:** Modern Infisical uses `/api/v4/secrets` and `/api/v4/secrets/batch` with `projectId`. If an older server returns `404` on `/api/v4/secrets`, use `/api/v3/secrets/raw` with `workspaceId` instead and verify `viewSecretValue=false` support live.
-- **No secret-value fallback on `403`:** A `403` from Infisical means the Machine Identity lacks permission for that project, environment, or path—treat it as a scope blocker, never as an empty secret set.
+- **No secret-value fallback on `403`:** A `403` from Infisical means the identity/token lacks permission for that project, environment, or path—treat it as a scope blocker, never as an empty secret set.
 - **Never leak tokens via `curl` argv:** Always pass `Authorization: Bearer` via `--config <(...)` (or stdin) rather than `-H "Authorization: Bearer $INF_TOKEN"`, and never run `curl -v` or `set -x`.
 - **Token TTL:** Universal Auth returns a short-lived `accessToken` per subshell; do not persist `accessToken` to disk.
