@@ -3,7 +3,7 @@
     "repo": "https://github.com/NousResearch/hermes-agent.git",
     "branch": "main",
     "licensePath": "LICENSE",
-    "commitSha": "d64a09f5465fc07990ae74aba088cab718726f38"
+    "commitSha": "a34e8e1836c34b071829b30b6948574e382d8a1a"
   },
   "localSkills": [
     "hermes-skill-portability"
